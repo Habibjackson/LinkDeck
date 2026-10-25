@@ -19,6 +19,7 @@ private slots:
     void outgoingSharesAreDeviceScoped();
     void importedMediaDeduplicatesExistingBytes();
     void selectedMediaIsPagedAndRevokedWithDevice();
+    void selectedMediaImportRequestsStayDeviceScoped();
     void outgoingFilesAreDeviceScoped();
     void transferInboxSettingPersistsAndResets();
 };
@@ -189,6 +190,46 @@ void RepositoryTest::selectedMediaIsPagedAndRevokedWithDevice()
     QVERIFY(repository.upsertSelectedMedia(other));
     QVERIFY(repository.clearAllSelectedMedia());
     QVERIFY(repository.selectedMedia(0, 1).isEmpty());
+}
+
+void RepositoryTest::selectedMediaImportRequestsStayDeviceScoped()
+{
+    DeviceRepository repository(QStringLiteral(":memory:"));
+    QVERIFY(repository.isOpen());
+    QVERIFY(repository.addDevice({QStringLiteral("a"), QStringLiteral("Phone A"),
+        QStringLiteral("android"), QStringLiteral("pin-a"), {}}));
+    QVERIFY(repository.addDevice({QStringLiteral("b"), QStringLiteral("Phone B"),
+        QStringLiteral("android"), QStringLiteral("pin-b"), {}}));
+    const SelectedMedia media{QStringLiteral("a"), QStringLiteral("asset"),
+        QStringLiteral("photo.jpg"), QStringLiteral("image/jpeg"), 42,
+        QStringLiteral("2026-10-25"), {}, {}};
+    QVERIFY(repository.upsertSelectedMedia(media));
+    QVERIFY(repository.queueSelectedMediaImport(QStringLiteral("b"), media.assetId).isEmpty());
+    const QString requestId = repository.queueSelectedMediaImport(QStringLiteral("a"),
+        media.assetId);
+    QVERIFY(!requestId.isEmpty());
+    QCOMPARE(repository.queueSelectedMediaImport(QStringLiteral("a"), media.assetId),
+        requestId);
+    QVERIFY(repository.selectedMediaImportRequests(QStringLiteral("b")).isEmpty());
+    QVERIFY(repository.isSelectedMediaImportRequested(QStringLiteral("a"),
+        requestId, media.assetId));
+    QVERIFY(!repository.isSelectedMediaImportRequested(QStringLiteral("b"),
+        requestId, media.assetId));
+    QVERIFY(!repository.updateSelectedMediaImport(QStringLiteral("b"), requestId,
+        QStringLiteral("completed")));
+    QVERIFY(repository.updateSelectedMediaImport(QStringLiteral("a"), requestId,
+        QStringLiteral("processing")));
+    QVERIFY(!repository.failQueuedSelectedMediaImport(QStringLiteral("a"), requestId,
+        QStringLiteral("PERMISSION_DENIED")));
+    QVERIFY(!repository.failQueuedSelectedMediaImport(QStringLiteral("b"), requestId,
+        QStringLiteral("PERMISSION_DENIED")));
+    QCOMPARE(repository.selectedMediaImportState(QStringLiteral("a"), media.assetId),
+        QStringLiteral("processing"));
+    QVERIFY(repository.updateSelectedMediaImport(QStringLiteral("a"), requestId,
+        QStringLiteral("completed")));
+    QVERIFY(repository.selectedMediaImportRequests(QStringLiteral("a")).isEmpty());
+    QVERIFY(repository.clearSelectedMedia(QStringLiteral("a")));
+    QVERIFY(repository.selectedMediaImportState(QStringLiteral("a"), media.assetId).isEmpty());
 }
 
 void RepositoryTest::outgoingFilesAreDeviceScoped()

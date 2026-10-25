@@ -388,6 +388,8 @@ QVariantList Service::SelectedMediaPage(int offset, int limit) const
             {QStringLiteral("mime"), media.mime},
             {QStringLiteral("size"), media.size},
             {QStringLiteral("captureDate"), media.captureDate},
+            {QStringLiteral("importState"), m_repository->selectedMediaImportState(
+                media.deviceId, media.assetId)},
             {QStringLiteral("isVideo"), media.mime.startsWith(QLatin1String("video/"))},
             {QStringLiteral("thumbnailUrl"), media.thumbnailJpeg.isEmpty() ? QString()
                 : QStringLiteral("data:image/jpeg;base64,")
@@ -399,10 +401,16 @@ QVariantList Service::SelectedMediaPage(int offset, int limit) const
 
 bool Service::ClearSelectedMedia()
 {
-    if (!m_repository->clearAllSelectedMedia())
-        return false;
-    emit SelectedMediaChanged();
-    return true;
+    return m_network->clearSelectedMedia();
+}
+
+QString Service::QueueSelectedMediaImport(const QString &deviceId,
+    const QString &assetId)
+{
+    const QString requestId = m_repository->queueSelectedMediaImport(deviceId, assetId);
+    if (!requestId.isEmpty())
+        emit SelectedMediaChanged();
+    return requestId;
 }
 
 QString Service::QueueFile(const QString &deviceId, const QString &path,

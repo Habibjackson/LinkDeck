@@ -34,6 +34,28 @@ class PairingClient {
     data class DesktopShare(val id: String, val kind: String, val text: String)
     data class DesktopFile(val id: String, val fileName: String,
         val size: Long, val sha256: String)
+    data class SelectedMediaImport(val id: String, val assetId: String)
+
+    fun selectedMediaImportRequests(socket: SSLSocket): List<SelectedMediaImport> {
+        val items = request(socket, "media.import.list", JSONObject())
+            .body.getJSONArray("requests")
+        require(items.length() <= 20)
+        return (0 until items.length()).map { index ->
+            val item = items.getJSONObject(index)
+            SelectedMediaImport(UUID.fromString(item.getString("id")).toString(),
+                UUID.fromString(item.getString("assetId")).toString())
+        }
+    }
+
+    fun reportSelectedMediaUnavailable(desktop: TrustedDesktop,
+        requestId: String, code: String) {
+        require(code == "NOT_FOUND" || code == "PERMISSION_DENIED")
+        openSession(desktop).use { socket ->
+            request(socket, "media.import.fail", JSONObject()
+                .put("id", UUID.fromString(requestId).toString())
+                .put("code", code))
+        }
+    }
 
     fun uploadSelectedMedia(desktop: TrustedDesktop,
         item: SelectedMediaCatalog.Item, thumbnailJpeg: ByteArray) {
@@ -265,6 +287,7 @@ class PairingClient {
         val sha256: String,
         val purpose: String = "file",
         val captureDate: String = "",
+        val assetId: String = "",
     )
 
     fun prepareDocument(context: Context, uri: Uri, purpose: String = "file"): PreparedDocument {
@@ -326,7 +349,8 @@ class PairingClient {
                 .put("size", document.size)
                 .put("sha256", document.sha256)
                 .put("purpose", document.purpose)
-                .put("captureDate", document.captureDate))
+                .put("captureDate", document.captureDate)
+                .put("assetId", document.assetId))
             val offset = accepted.body.getLong("offset")
             require(offset in 0..document.size) { "Invalid desktop resume offset" }
             context.contentResolver.openInputStream(document.uri)?.use { source ->

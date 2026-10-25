@@ -118,6 +118,12 @@ bool DeviceRepository::initialize()
         "size INTEGER NOT NULL, capture_date TEXT, thumbnail_jpeg BLOB NOT NULL, "
         "updated_at TEXT NOT NULL, PRIMARY KEY(device_id, asset_id))")))
         return false;
+    if (!execute(QStringLiteral("CREATE TABLE IF NOT EXISTS selected_media_import_requests ("
+        "id TEXT PRIMARY KEY, device_id TEXT NOT NULL, asset_id TEXT NOT NULL, "
+        "state TEXT NOT NULL, error_code TEXT, created_at TEXT NOT NULL, "
+        "FOREIGN KEY(device_id, asset_id) REFERENCES selected_media(device_id, asset_id) "
+        "ON DELETE CASCADE)")))
+        return false;
     if (!execute(QStringLiteral("CREATE TABLE IF NOT EXISTS imports ("
         "device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE, "
         "asset_id TEXT NOT NULL, sha256 TEXT NOT NULL, path TEXT NOT NULL, "
@@ -861,7 +867,8 @@ bool DeviceRepository::upsertSelectedMedia(const SelectedMedia &media)
     QSqlQuery query(m_database);
     query.prepare(QStringLiteral("INSERT INTO selected_media "
         "(device_id, asset_id, file_name, mime, size, capture_date, "
-        "thumbnail_jpeg, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, "
+        "thumbnail_jpeg, updated_at) VALUES (?, ?, ?, ?, ?, ?, "
+        "CASE WHEN ? = 1 THEN zeroblob(0) ELSE ? END, "
         "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) "
         "ON CONFLICT(device_id, asset_id) DO UPDATE SET "
         "file_name = excluded.file_name, mime = excluded.mime, size = excluded.size, "
@@ -873,6 +880,7 @@ bool DeviceRepository::upsertSelectedMedia(const SelectedMedia &media)
     query.addBindValue(media.mime);
     query.addBindValue(media.size);
     query.addBindValue(media.captureDate);
+    query.addBindValue(media.thumbnailJpeg.isEmpty() ? 1 : 0);
     query.addBindValue(media.thumbnailJpeg);
     if (query.exec())
         return true;
@@ -941,6 +949,127 @@ bool DeviceRepository::clearSelectedMedia(const QString &deviceId)
 bool DeviceRepository::clearAllSelectedMedia()
 {
     return execute(QStringLiteral("DELETE FROM selected_media"));
+}
+
+QString DeviceRepository::queueSelectedMediaImport(const QString &deviceId,
+    const QString &assetId)
+{
+    if (!m_database.isOpen() || !hasSelectedMedia(deviceId, assetId))
+        return {};
+    QSqlQuery active(m_database);
+    active.prepare(QStringLiteral("SELECT id FROM selected_media_import_requests "
+        "WHERE device_id = ? AND asset_id = ? AND state IN ('queued', 'processing') "
+        "ORDER BY created_at DESC LIMIT 1"));
+    active.addBindValue(deviceId);
+    active.addBindValue(assetId);
+    if (!active.exec())
+        return {};
+    if (active.next())
+        return active.value(0).toString();
+    QSqlQuery count(m_database);
+    count.prepare(QStringLiteral("SELECT COUNT(*) FROM selected_media_import_requests "
+        "WHERE device_id = ? AND state IN ('queued', 'processing')"));
+    count.addBindValue(deviceId);
+    if (!count.exec() || !count.next() || count.value(0).toInt() >= 20)
+        return {};
+    const QString id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    QSqlQuery insert(m_database);
+    insert.prepare(QStringLiteral("INSERT INTO selected_media_import_requests "
+        "(id, device_id, asset_id, state, created_at) "
+        "VALUES (?, ?, ?, 'queued', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))"));
+    insert.addBindValue(id);
+    insert.addBindValue(deviceId);
+    insert.addBindValue(assetId);
+    return insert.exec() ? id : QString();
+}
+
+QList<SelectedMediaImportRequest> DeviceRepository::selectedMediaImportRequests(
+    const QString &deviceId, int limit) const
+{
+    QList<SelectedMediaImportRequest> result;
+    if (!m_database.isOpen() || deviceId.isEmpty() || limit < 1 || limit > 20)
+        return result;
+    QSqlQuery query(m_database);
+    query.prepare(QStringLiteral("SELECT id, device_id, asset_id, state, "
+        "COALESCE(error_code, '') FROM selected_media_import_requests "
+        "WHERE device_id = ? AND state IN ('queued', 'processing') "
+        "ORDER BY created_at LIMIT ?"));
+    query.addBindValue(deviceId);
+    query.addBindValue(limit);
+    if (!query.exec())
+        return result;
+    while (query.next()) {
+        result.append({query.value(0).toString(), query.value(1).toString(),
+            query.value(2).toString(), query.value(3).toString(),
+            query.value(4).toString()});
+    }
+    return result;
+}
+
+bool DeviceRepository::isSelectedMediaImportRequested(const QString &deviceId,
+    const QString &requestId, const QString &assetId) const
+{
+    if (!m_database.isOpen() || deviceId.isEmpty() || requestId.isEmpty()
+        || assetId.isEmpty())
+        return false;
+    QSqlQuery query(m_database);
+    query.prepare(QStringLiteral("SELECT 1 FROM selected_media_import_requests "
+        "WHERE id = ? AND device_id = ? AND asset_id = ? "
+        "AND state IN ('queued', 'processing')"));
+    query.addBindValue(requestId);
+    query.addBindValue(deviceId);
+    query.addBindValue(assetId);
+    return query.exec() && query.next();
+}
+
+bool DeviceRepository::updateSelectedMediaImport(const QString &deviceId,
+    const QString &requestId, const QString &state, const QString &errorCode)
+{
+    if (!m_database.isOpen() || deviceId.isEmpty() || requestId.isEmpty()
+        || (state != QLatin1String("queued")
+            && state != QLatin1String("processing")
+            && state != QLatin1String("completed")
+            && state != QLatin1String("failed")))
+        return false;
+    QSqlQuery query(m_database);
+    query.prepare(QStringLiteral("UPDATE selected_media_import_requests "
+        "SET state = ?, error_code = ? WHERE id = ? AND device_id = ? "
+        "AND state IN ('queued', 'processing')"));
+    query.addBindValue(state);
+    query.addBindValue(errorCode);
+    query.addBindValue(requestId);
+    query.addBindValue(deviceId);
+    return query.exec() && query.numRowsAffected() == 1;
+}
+
+bool DeviceRepository::failQueuedSelectedMediaImport(const QString &deviceId,
+    const QString &requestId, const QString &errorCode)
+{
+    if (!m_database.isOpen() || deviceId.isEmpty() || requestId.isEmpty()
+        || (errorCode != QLatin1String("NOT_FOUND")
+            && errorCode != QLatin1String("PERMISSION_DENIED")))
+        return false;
+    QSqlQuery query(m_database);
+    query.prepare(QStringLiteral("UPDATE selected_media_import_requests "
+        "SET state = 'failed', error_code = ? WHERE id = ? AND device_id = ? "
+        "AND state = 'queued'"));
+    query.addBindValue(errorCode);
+    query.addBindValue(requestId);
+    query.addBindValue(deviceId);
+    return query.exec() && query.numRowsAffected() == 1;
+}
+
+QString DeviceRepository::selectedMediaImportState(const QString &deviceId,
+    const QString &assetId) const
+{
+    if (!m_database.isOpen() || deviceId.isEmpty() || assetId.isEmpty())
+        return {};
+    QSqlQuery query(m_database);
+    query.prepare(QStringLiteral("SELECT state FROM selected_media_import_requests "
+        "WHERE device_id = ? AND asset_id = ? ORDER BY rowid DESC LIMIT 1"));
+    query.addBindValue(deviceId);
+    query.addBindValue(assetId);
+    return query.exec() && query.next() ? query.value(0).toString() : QString();
 }
 
 } // namespace linkdeck

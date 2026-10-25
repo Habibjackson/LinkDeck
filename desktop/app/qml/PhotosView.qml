@@ -40,6 +40,13 @@ Item {
             textFormat: Text.PlainText
         }
         Text {
+            Layout.fillWidth: true
+            visible: Service.photoImportStatus !== ""
+            text: Service.photoImportStatus
+            color: Theme.secondaryText
+            wrapMode: Text.WordWrap
+        }
+        Text {
             visible: Service.selectedMedia.length === 0
             Layout.fillWidth: true
             text: qsTr("No phone media selected for browsing yet.")
@@ -109,6 +116,32 @@ Item {
                             color: Theme.secondaryText
                             font.pointSize: 8
                         }
+                        Text {
+                            visible: selectedDelegate.modelData.importState === "failed"
+                            text: qsTr("Import failed. Check Transfers, then retry.")
+                            color: Theme.secondaryText
+                            font.pointSize: 8
+                        }
+                    }
+                    NavButton {
+                        visible: selectedDelegate.modelData.importState !== "queued"
+                            && selectedDelegate.modelData.importState !== "processing"
+                            && selectedDelegate.modelData.importState !== "completed"
+                        label: qsTr("Import original")
+                        symbol: "↓"
+                        onClicked: Service.queueSelectedMediaImport(
+                            String(selectedDelegate.modelData.deviceId),
+                            String(selectedDelegate.modelData.id))
+                    }
+                    Text {
+                        visible: selectedDelegate.modelData.importState === "queued"
+                            || selectedDelegate.modelData.importState === "processing"
+                            || selectedDelegate.modelData.importState === "completed"
+                        text: selectedDelegate.modelData.importState === "queued"
+                            ? qsTr("Waiting on phone")
+                            : selectedDelegate.modelData.importState === "processing"
+                                ? qsTr("Importing") : qsTr("Imported")
+                        color: Theme.secondaryText
                     }
                 }
             }
@@ -129,7 +162,7 @@ Item {
         }
         Text {
             Layout.fillWidth: true
-            text: qsTr("Select media in the Android app, then approve each transfer here. Imports are saved under Pictures/LinkDeck by capture date when available.")
+            text: qsTr("Choose media in the Android app, or request an original above. Imports are saved under Pictures/LinkDeck by capture date when available.")
             color: Theme.secondaryText
             wrapMode: Text.WordWrap
             textFormat: Text.PlainText

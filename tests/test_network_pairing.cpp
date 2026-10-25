@@ -34,6 +34,7 @@ private slots:
     void rejectsIncorrectToken();
     void importsAuthorizedMediaAndRejectsDuplicate();
     void acceptsOnlyBoundedSelectedMediaMetadata();
+    void importsOnlyRequestedSelectedOriginal();
     void outgoingFileIsDeviceScopedAndStreamsFromOffset();
     void shutsDownWithLiveConnection();
 };
@@ -419,6 +420,157 @@ void NetworkPairingTest::acceptsOnlyBoundedSelectedMediaMetadata()
     QVERIFY(decoder.feed(client.readAll(), &received, &error));
     QCOMPARE(received.front().kind, QStringLiteral("response"));
     QCOMPARE(repository.selectedMediaCount(deviceId), 0);
+}
+
+void NetworkPairingTest::importsOnlyRequestedSelectedOriginal()
+{
+    DeviceRepository repository(QStringLiteral(":memory:"));
+    QVERIFY(repository.isOpen());
+    QString error;
+    const auto desktop = generateDesktopIdentity(&error);
+    const auto phone = generateDesktopIdentity(&error);
+    QVERIFY(desktop.has_value());
+    QVERIFY(phone.has_value());
+    const QString deviceId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    const QString assetId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    const QByteArray bytes = QByteArray::fromBase64(
+        "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGOUaSpgYGBgYmBgYGBgAAAMfgESgEk5LgAAAABJRU5ErkJggg==");
+    const QString hash = QString::fromLatin1(QCryptographicHash::hash(
+        bytes, QCryptographicHash::Sha256).toHex());
+    const QDate captureDate = QDate::currentDate();
+    QVERIFY(repository.addDevice({deviceId, QStringLiteral("Phone"),
+        QStringLiteral("android"), phone->certificateSha256, {}}));
+    QVERIFY(repository.upsertSelectedMedia({deviceId, assetId,
+        QStringLiteral("selected.png"), QStringLiteral("image/png"), bytes.size(),
+        captureDate.toString(QStringLiteral("yyyy-MM-dd")), {}, {}}));
+    const QString requestId = repository.queueSelectedMediaImport(deviceId, assetId);
+    QVERIFY(!requestId.isEmpty());
+    QTemporaryDir pictures;
+    QVERIFY(pictures.isValid());
+    NetworkServer server(&repository, nullptr, pictures.path());
+    QVERIFY2(server.start(*desktop, &error, 0), qPrintable(error));
+    QSslSocket client;
+    configureClient(client, *phone);
+    client.connectToHostEncrypted(QStringLiteral("127.0.0.1"), server.port());
+    QTRY_VERIFY_WITH_TIMEOUT(client.isEncrypted(), 5000);
+    protocol::FrameDecoder decoder;
+    QVector<protocol::Envelope> received;
+    protocol::Envelope hello;
+    hello.kind = QStringLiteral("hello");
+    hello.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    hello.body = {{QStringLiteral("deviceId"), deviceId},
+        {QStringLiteral("capabilities"), QJsonArray{QStringLiteral("media.selected"),
+            QStringLiteral("transfer.send")}}};
+    client.write(protocol::encodeFrame(hello));
+    QTRY_VERIFY_WITH_TIMEOUT(client.bytesAvailable() > 0, 3000);
+    QVERIFY(decoder.feed(client.readAll(), &received, &error));
+    QCOMPARE(received.front().kind, QStringLiteral("hello"));
+
+    protocol::Envelope list;
+    list.kind = QStringLiteral("request");
+    list.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    list.operation = QStringLiteral("media.import.list");
+    client.write(protocol::encodeFrame(list));
+    QTRY_VERIFY_WITH_TIMEOUT(client.bytesAvailable() > 0, 3000);
+    received.clear();
+    QVERIFY(decoder.feed(client.readAll(), &received, &error));
+    QCOMPARE(received.front().body.value(QStringLiteral("requests")).toArray().size(), 1);
+
+    protocol::Envelope offer;
+    offer.kind = QStringLiteral("request");
+    offer.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    offer.operation = QStringLiteral("transfer.offer");
+    offer.body = {{QStringLiteral("transferId"), requestId},
+        {QStringLiteral("fileName"), QStringLiteral("selected.png")},
+        {QStringLiteral("size"), bytes.size()},
+        {QStringLiteral("sha256"), hash},
+        {QStringLiteral("purpose"), QStringLiteral("photo")},
+        {QStringLiteral("captureDate"), captureDate.toString(QStringLiteral("yyyy-MM-dd"))},
+        {QStringLiteral("assetId"), QUuid::createUuid().toString(QUuid::WithoutBraces)}};
+    client.write(protocol::encodeFrame(offer));
+    QTRY_VERIFY_WITH_TIMEOUT(client.bytesAvailable() > 0, 3000);
+    received.clear();
+    QVERIFY(decoder.feed(client.readAll(), &received, &error));
+    QCOMPARE(received.front().kind, QStringLiteral("error"));
+    QVERIFY(repository.transfers().isEmpty());
+
+    offer.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    offer.body.insert(QStringLiteral("assetId"), assetId);
+    client.write(protocol::encodeFrame(offer));
+    QTRY_VERIFY_WITH_TIMEOUT(client.bytesAvailable() > 0, 3000);
+    received.clear();
+    QVERIFY(decoder.feed(client.readAll(), &received, &error));
+    QCOMPARE(received.front().kind, QStringLiteral("response"));
+    QCOMPARE(received.front().body.value(QStringLiteral("offset")).toDouble(), 0.0);
+    QCOMPARE(repository.selectedMediaImportState(deviceId, assetId),
+        QStringLiteral("processing"));
+    client.write(bytes);
+    QTRY_COMPARE_WITH_TIMEOUT(repository.transfers().first().confirmedBytes,
+        bytes.size(), 3000);
+    protocol::Envelope finish;
+    finish.kind = QStringLiteral("request");
+    finish.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    finish.operation = QStringLiteral("transfer.finish");
+    finish.body = {{QStringLiteral("transferId"), requestId}};
+    client.write(protocol::encodeFrame(finish));
+    QTRY_VERIFY_WITH_TIMEOUT(client.bytesAvailable() > 0, 3000);
+    received.clear();
+    QVERIFY(decoder.feed(client.readAll(), &received, &error));
+    QCOMPARE(received.front().kind, QStringLiteral("response"));
+    QCOMPARE(repository.selectedMediaImportState(deviceId, assetId),
+        QStringLiteral("completed"));
+    QCOMPARE(repository.imports().first().assetId, assetId);
+    QFile saved(QDir(pictures.path()).filePath(
+        QStringLiteral("LinkDeck/%1/%2/selected.png").arg(
+            captureDate.toString(QStringLiteral("yyyy")),
+            captureDate.toString(QStringLiteral("MM")))));
+    QVERIFY(saved.open(QIODevice::ReadOnly));
+    QCOMPARE(saved.readAll(), bytes);
+    saved.close();
+    QTRY_VERIFY_WITH_TIMEOUT(client.state() == QAbstractSocket::UnconnectedState, 3000);
+
+    const QString canceledId = repository.queueSelectedMediaImport(deviceId, assetId);
+    QVERIFY(!canceledId.isEmpty());
+    QVERIFY(canceledId != requestId);
+    QSslSocket second;
+    configureClient(second, *phone);
+    second.connectToHostEncrypted(QStringLiteral("127.0.0.1"), server.port());
+    QTRY_VERIFY_WITH_TIMEOUT(second.isEncrypted(), 5000);
+    protocol::FrameDecoder secondDecoder;
+    hello.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    second.write(protocol::encodeFrame(hello));
+    QTRY_VERIFY_WITH_TIMEOUT(second.bytesAvailable() > 0, 3000);
+    received.clear();
+    QVERIFY(secondDecoder.feed(second.readAll(), &received, &error));
+    QCOMPARE(received.front().kind, QStringLiteral("hello"));
+    const QByteArray changed = bytes + QByteArray("changed");
+    offer.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    offer.body.insert(QStringLiteral("transferId"), canceledId);
+    offer.body.insert(QStringLiteral("fileName"), QStringLiteral("canceled.png"));
+    offer.body.insert(QStringLiteral("size"), changed.size());
+    offer.body.insert(QStringLiteral("sha256"), QString::fromLatin1(
+        QCryptographicHash::hash(changed, QCryptographicHash::Sha256).toHex()));
+    second.write(protocol::encodeFrame(offer));
+    QTRY_VERIFY_WITH_TIMEOUT(second.bytesAvailable() > 0, 3000);
+    received.clear();
+    QVERIFY(secondDecoder.feed(second.readAll(), &received, &error));
+    QCOMPARE(received.front().kind, QStringLiteral("response"));
+    second.write(changed.left(10));
+    QTRY_COMPARE_WITH_TIMEOUT(server.transfers().front().toMap()
+        .value(QStringLiteral("confirmedBytes")).toLongLong(), 10, 3000);
+    QVERIFY(server.clearSelectedMedia(deviceId));
+    QTRY_VERIFY_WITH_TIMEOUT(second.state() == QAbstractSocket::UnconnectedState, 3000);
+    QCOMPARE(repository.selectedMediaCount(deviceId), 0);
+    QVERIFY(!QFileInfo::exists(QDir(pictures.path()).filePath(
+        QStringLiteral("LinkDeck/%1/%2/canceled.png").arg(
+            captureDate.toString(QStringLiteral("yyyy")),
+            captureDate.toString(QStringLiteral("MM"))))));
+    const QDir destination(QDir(pictures.path()).filePath(
+        QStringLiteral("LinkDeck/%1/%2").arg(
+            captureDate.toString(QStringLiteral("yyyy")),
+            captureDate.toString(QStringLiteral("MM")))));
+    for (const QString &name : destination.entryList(QDir::Files | QDir::Hidden))
+        QVERIFY(!name.endsWith(QLatin1String(".part")));
 }
 
 void NetworkPairingTest::importsAuthorizedMediaAndRejectsDuplicate()

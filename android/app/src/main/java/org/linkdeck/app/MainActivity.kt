@@ -370,8 +370,15 @@ class MainActivity : Activity() {
                 }, REQUEST_DOCUMENTS)
             }
         })
+        column.addView(TextView(this).apply {
+            text = "Send selected photos or videos to desktop now"
+            textSize = 18f
+        })
+        column.addView(TextView(this).apply {
+            text = "This sends original files immediately and asks for desktop approval."
+        })
         column.addView(Button(this).apply {
-            text = "Choose photos or videos to import"
+            text = "Send photos to desktop now"
             setOnClickListener {
                 if (!localNetworkReady()) return@setOnClickListener
                 if (trustedStore.current() == null) {
@@ -393,6 +400,13 @@ class MainActivity : Activity() {
                     }, REQUEST_PHOTOS)
                 }
             }
+        })
+        column.addView(TextView(this).apply {
+            text = "Browse selected photos on desktop"
+            textSize = 18f
+        })
+        column.addView(TextView(this).apply {
+            text = "This shares a small preview. Originals stay on this phone until you request an import from desktop."
         })
         column.addView(Button(this).apply {
             text = "Choose photos to browse on desktop"

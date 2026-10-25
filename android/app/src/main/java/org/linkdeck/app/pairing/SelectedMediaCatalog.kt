@@ -87,6 +87,19 @@ class SelectedMediaCatalog(private val context: Context) {
         "selected_media_catalog_v1", Context.MODE_PRIVATE)
         .getBoolean("pending_clear", false)
 
+    fun uriForAsset(assetId: String): Uri? = synchronized(prefsLock) {
+        val prefs = context.getSharedPreferences("selected_media_catalog_v1",
+            Context.MODE_PRIVATE)
+        val records = JSONObject(prefs.getString("items", "{}") ?: "{}")
+        val uriText = records.keys().asSequence().firstOrNull {
+            records.optString(it) == assetId
+        } ?: return@synchronized null
+        val uri = Uri.parse(uriText)
+        if (context.contentResolver.persistedUriPermissions.any {
+            it.uri == uri && it.isReadPermission
+        }) uri else null
+    }
+
     fun markDesktopCleared() {
         synchronized(prefsLock) {
             check(context.getSharedPreferences("selected_media_catalog_v1",

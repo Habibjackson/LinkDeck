@@ -21,6 +21,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <QStorageInfo>
+#include <QStandardPaths>
 #include <QTimer>
 #include <QTimeZone>
 #include <QUrl>
@@ -33,8 +34,9 @@
 
 namespace linkdeck {
 
-NetworkServer::NetworkServer(DeviceRepository *repository, QObject *parent)
-    : QObject(parent), m_repository(repository)
+NetworkServer::NetworkServer(DeviceRepository *repository, QObject *parent,
+    const QString &selectedPhotoRoot)
+    : QObject(parent), m_repository(repository), m_selectedPhotoRoot(selectedPhotoRoot)
 {
     m_server.setMaxPendingConnections(16);
     m_server.setHandshakeTimeout(5000);
@@ -269,6 +271,11 @@ bool NetworkServer::approveTransfer(const QString &transferId,
     const auto failApproval = [this, socket, &session, transferId](
         const QString &code, const QString &message) {
         m_repository->updateTransfer(transferId, 0, QStringLiteral("failed"), {}, code);
+        if (!session.transferOffer.assetId.isEmpty()) {
+            m_repository->updateSelectedMediaImport(session.deviceId, transferId,
+                QStringLiteral("failed"), code);
+            emit selectedMediaChanged();
+        }
         m_pendingTransfers.remove(transferId);
         session.transferAwaitingApproval = false;
         sendError(socket, session.transferRequestId, code, message);
@@ -359,6 +366,37 @@ bool NetworkServer::cancelOutgoingFile(const QString &deviceId, const QString &f
     return true;
 }
 
+bool NetworkServer::clearSelectedMedia(const QString &deviceId)
+{
+    QList<QSslSocket *> active;
+    for (auto it = m_sessions.begin(); it != m_sessions.end(); ++it) {
+        if ((it->transferReceiving || it->transferAwaitingApproval)
+            && !it->transferOffer.assetId.isEmpty()
+            && (deviceId.isEmpty() || it->deviceId == deviceId))
+            active.append(it.key());
+    }
+    for (QSslSocket *socket : active) {
+        Session &session = m_sessions[socket];
+        if (session.receiver)
+            session.receiver->cancel();
+        session.transferAwaitingApproval = false;
+        session.transferReceiving = false;
+        m_pendingTransfers.remove(session.transferOffer.id);
+        m_repository->updateTransfer(session.transferOffer.id, 0,
+            QStringLiteral("declined"));
+        socket->abort();
+    }
+    const bool cleared = deviceId.isEmpty()
+        ? m_repository->clearAllSelectedMedia()
+        : m_repository->clearSelectedMedia(deviceId);
+    if (cleared) {
+        emit selectedMediaChanged();
+        if (!active.isEmpty())
+            emit transfersChanged();
+    }
+    return cleared;
+}
+
 void NetworkServer::onConnectionAvailable()
 {
     while (m_server.hasPendingConnections()) {
@@ -397,6 +435,11 @@ void NetworkServer::onConnectionAvailable()
                 m_repository->updateTransfer(transferId, session.receiver
                     ? session.receiver->confirmedBytes() : 0,
                     QStringLiteral("interrupted"));
+                if (!session.transferOffer.assetId.isEmpty()) {
+                    m_repository->updateSelectedMediaImport(session.deviceId, transferId,
+                        QStringLiteral("queued"));
+                    emit selectedMediaChanged();
+                }
             }
             m_sessions.remove(socket);
             if (!deviceId.isEmpty())
@@ -561,7 +604,7 @@ void NetworkServer::handleFrame(QSslSocket *socket, const protocol::Envelope &fr
                 QStringLiteral("Selected media browsing is unavailable"));
             return;
         }
-        if (!m_repository->clearSelectedMedia(session.deviceId)) {
+        if (!clearSelectedMedia(session.deviceId)) {
             sendError(socket, frame.id, QStringLiteral("RETRY_LATER"),
                 QStringLiteral("Cannot clear selected media"));
             return;
@@ -571,7 +614,6 @@ void NetworkServer::handleFrame(QSslSocket *socket, const protocol::Envelope &fr
         response.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
         response.requestId = frame.id;
         send(socket, response);
-        emit selectedMediaChanged();
         return;
     }
     if (session.helloReceived && frame.kind == QLatin1String("request")
@@ -629,6 +671,53 @@ void NetworkServer::handleFrame(QSslSocket *socket, const protocol::Envelope &fr
                 name, mime, qint64(size), captureDate, thumbnail, {}})) {
             sendError(socket, frame.id, QStringLiteral("RETRY_LATER"),
                 QStringLiteral("Cannot save selected media"));
+            return;
+        }
+        protocol::Envelope response;
+        response.kind = QStringLiteral("response");
+        response.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        response.requestId = frame.id;
+        send(socket, response);
+        emit selectedMediaChanged();
+        return;
+    }
+    if (session.helloReceived && frame.kind == QLatin1String("request")
+        && frame.operation == QLatin1String("media.import.list")) {
+        if (!session.capabilities.contains(QStringLiteral("media.selected"))
+            || !session.capabilities.contains(QStringLiteral("transfer.send"))) {
+            sendError(socket, frame.id, QStringLiteral("CAPABILITY_UNAVAILABLE"),
+                QStringLiteral("Selected media import is unavailable"));
+            return;
+        }
+        QJsonArray requests;
+        for (const SelectedMediaImportRequest &item
+            : m_repository->selectedMediaImportRequests(session.deviceId)) {
+            requests.append(QJsonObject{{QStringLiteral("id"), item.id},
+                {QStringLiteral("assetId"), item.assetId}});
+        }
+        protocol::Envelope response;
+        response.kind = QStringLiteral("response");
+        response.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        response.requestId = frame.id;
+        response.body = {{QStringLiteral("requests"), requests}};
+        send(socket, response);
+        return;
+    }
+    if (session.helloReceived && frame.kind == QLatin1String("request")
+        && frame.operation == QLatin1String("media.import.fail")) {
+        if (!session.capabilities.contains(QStringLiteral("media.selected"))) {
+            sendError(socket, frame.id, QStringLiteral("CAPABILITY_UNAVAILABLE"),
+                QStringLiteral("Selected media import is unavailable"));
+            return;
+        }
+        const QString id = frame.body.value(QStringLiteral("id")).toString();
+        const QString code = frame.body.value(QStringLiteral("code")).toString();
+        if ((code != QLatin1String("NOT_FOUND")
+                && code != QLatin1String("PERMISSION_DENIED"))
+            || !m_repository->failQueuedSelectedMediaImport(session.deviceId, id,
+                code)) {
+            sendError(socket, frame.id, QStringLiteral("INVALID_REQUEST"),
+                QStringLiteral("Unknown selected media import"));
             return;
         }
         protocol::Envelope response;
@@ -782,7 +871,8 @@ void NetworkServer::handleFrame(QSslSocket *socket, const protocol::Envelope &fr
                 ? qint64(size) : -1,
             frame.body.value(QStringLiteral("sha256")).toString(), session.deviceId,
             frame.body.value(QStringLiteral("purpose")).toString(QStringLiteral("file")),
-            frame.body.value(QStringLiteral("captureDate")).toString()};
+            frame.body.value(QStringLiteral("captureDate")).toString(),
+            frame.body.value(QStringLiteral("assetId")).toString()};
         const QDate captureDate = QDate::fromString(offer.captureDate,
             QStringLiteral("yyyy-MM-dd"));
         int activeCount = 0;
@@ -794,13 +884,22 @@ void NetworkServer::handleFrame(QSslSocket *socket, const protocol::Envelope &fr
             || (offer.purpose == QLatin1String("photo")
                 && (!captureDate.isValid() || captureDate.year() < 2000
                     || captureDate > QDate::currentDate().addDays(1)))
-            || !session.transferOffer.id.isEmpty()) {
+            || !session.transferOffer.id.isEmpty()
+            || (!offer.assetId.isEmpty()
+                && (offer.purpose != QLatin1String("photo")
+                    || !m_repository->isSelectedMediaImportRequested(session.deviceId,
+                        offer.id, offer.assetId)))) {
             sendError(socket, frame.id, QStringLiteral("INVALID_REQUEST"),
                 QStringLiteral("Invalid file offer"));
             return;
         }
         if (offer.purpose == QLatin1String("photo")
             && m_repository->hasImportedHash(offer.sha256)) {
+            if (!offer.assetId.isEmpty()) {
+                m_repository->updateSelectedMediaImport(session.deviceId, offer.id,
+                    QStringLiteral("failed"), QStringLiteral("CONFLICT"));
+                emit selectedMediaChanged();
+            }
             sendError(socket, frame.id, QStringLiteral("CONFLICT"),
                 QStringLiteral("This photo was already imported"));
             return;
@@ -837,6 +936,22 @@ void NetworkServer::handleFrame(QSslSocket *socket, const protocol::Envelope &fr
             if (m_pendingTransfers.value(transferId) == socket)
                 rejectTransfer(transferId);
         });
+        if (!offer.assetId.isEmpty()) {
+            QString pictures = m_selectedPhotoRoot.isEmpty()
+                ? QStandardPaths::writableLocation(QStandardPaths::PicturesLocation)
+                : m_selectedPhotoRoot;
+            if (pictures.isEmpty())
+                pictures = QDir::homePath() + QStringLiteral("/Pictures");
+            const QString destination = QDir(pictures).filePath(
+                QStringLiteral("LinkDeck/%1/%2").arg(
+                    captureDate.toString(QStringLiteral("yyyy")),
+                    captureDate.toString(QStringLiteral("MM"))));
+            if (approveTransfer(offer.id, destination)) {
+                m_repository->updateSelectedMediaImport(session.deviceId, offer.id,
+                    QStringLiteral("processing"));
+                emit selectedMediaChanged();
+            }
+        }
         return;
     }
     if (session.helloReceived && frame.kind == QLatin1String("request")
@@ -857,6 +972,11 @@ void NetworkServer::handleFrame(QSslSocket *socket, const protocol::Envelope &fr
             if (code == QLatin1String("HASH_MISMATCH")) {
                 m_repository->updateTransfer(session.transferOffer.id,
                     session.receiver->confirmedBytes(), QStringLiteral("failed"), {}, code);
+                if (!session.transferOffer.assetId.isEmpty()) {
+                    m_repository->updateSelectedMediaImport(session.deviceId,
+                        session.transferOffer.id, QStringLiteral("failed"), code);
+                    emit selectedMediaChanged();
+                }
                 session.transferReceiving = false;
             }
             sendError(socket, frame.id, code,
@@ -873,8 +993,15 @@ void NetworkServer::handleFrame(QSslSocket *socket, const protocol::Envelope &fr
         m_repository->updateTransfer(session.transferOffer.id,
             session.transferOffer.size, QStringLiteral("completed"), *published);
         if (session.transferOffer.purpose == QLatin1String("photo")) {
-            m_repository->recordImport({session.deviceId, session.transferOffer.id,
+            m_repository->recordImport({session.deviceId,
+                session.transferOffer.assetId.isEmpty() ? session.transferOffer.id
+                    : session.transferOffer.assetId,
                 session.transferOffer.sha256, *published, {}});
+            if (!session.transferOffer.assetId.isEmpty()) {
+                m_repository->updateSelectedMediaImport(session.deviceId,
+                    session.transferOffer.id, QStringLiteral("completed"));
+                emit selectedMediaChanged();
+            }
             m_photoHashesInProgress.remove(session.transferOffer.sha256);
             session.photoHashReserved = false;
             emit importsChanged();

@@ -11,6 +11,7 @@ import android.graphics.drawable.Icon
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import org.linkdeck.app.MainActivity
 import org.linkdeck.app.discovery.DesktopDiscovery
@@ -23,6 +24,7 @@ import org.linkdeck.app.pairing.TrustedDesktopStore
 import java.util.concurrent.Executors
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.SSLSocket
 
@@ -30,6 +32,8 @@ import javax.net.ssl.SSLSocket
 class DesktopConnectionService : Service() {
     private val running = AtomicBoolean(false)
     private val worker = Executors.newSingleThreadExecutor()
+    private val importWorker = Executors.newSingleThreadExecutor()
+    private val activeImports = ConcurrentHashMap.newKeySet<String>()
     @Volatile private var socket: SSLSocket? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -87,6 +91,7 @@ class DesktopConnectionService : Service() {
                     NotificationBridge.captureSnapshot()?.let {
                         client.sendNotificationSnapshot(connected, it)
                     }
+                    var lastImportPoll = 0L
                     while (running.get()) {
                         val event = NotificationBridge.poll(20)
                         connected.soTimeout = 10_000
@@ -96,6 +101,11 @@ class DesktopConnectionService : Service() {
                             }
                             null -> client.ping(connected)
                             else -> client.sendNotificationEvent(connected, event)
+                        }
+                        val now = SystemClock.elapsedRealtime()
+                        if (now - lastImportPoll >= 20_000) {
+                            scheduleSelectedMediaImports(client, connected, desktop)
+                            lastImportPoll = now
                         }
                     }
                 }
@@ -116,6 +126,46 @@ class DesktopConnectionService : Service() {
                 break
             }
             delaySeconds = (delaySeconds * 2).coerceAtMost(30)
+        }
+    }
+
+    private fun scheduleSelectedMediaImports(client: PairingClient,
+        connected: SSLSocket, desktop: TrustedDesktop) {
+        for (request in client.selectedMediaImportRequests(connected)) {
+            if (!activeImports.add(request.id)) continue
+            try {
+                importWorker.execute {
+                    try {
+                        val catalog = SelectedMediaCatalog(this)
+                        val uri = catalog.uriForAsset(request.assetId)
+                        if (uri == null) {
+                            client.reportSelectedMediaUnavailable(desktop,
+                                request.id, "PERMISSION_DENIED")
+                            return@execute
+                        }
+                        val document = try {
+                            client.prepareDocument(this, uri, "photo")
+                                .copy(id = request.id, assetId = request.assetId)
+                        } catch (_: Exception) {
+                            client.reportSelectedMediaUnavailable(desktop,
+                                request.id, "NOT_FOUND")
+                            return@execute
+                        }
+                        client.sendDocument(this, desktop, document) { _, _ ->
+                            check(running.get() && catalog.uriForAsset(request.assetId) == uri) {
+                                "Selected media access ended"
+                            }
+                        }
+                    } catch (failure: Exception) {
+                        Log.w("LinkDeckConnection",
+                            "Selected media import ended: ${failure.javaClass.simpleName}")
+                    } finally {
+                        activeImports.remove(request.id)
+                    }
+                }
+            } catch (_: RuntimeException) {
+                activeImports.remove(request.id)
+            }
         }
     }
 
@@ -202,6 +252,7 @@ class DesktopConnectionService : Service() {
         running.set(false)
         socket?.close()
         worker.shutdownNow()
+        importWorker.shutdownNow()
         super.onDestroy()
     }
 

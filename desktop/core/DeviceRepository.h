@@ -90,6 +90,14 @@ struct SelectedMedia {
     QString updatedAt;
 };
 
+struct SelectedMediaImportRequest {
+    QString id;
+    QString deviceId;
+    QString assetId;
+    QString state;
+    QString errorCode;
+};
+
 enum class TransferOfferResult { Error, Accepted, AlreadyCompleted, Conflict };
 
 class DeviceRepository final {
@@ -147,6 +155,19 @@ public:
     bool hasSelectedMedia(const QString &deviceId, const QString &assetId) const;
     bool clearSelectedMedia(const QString &deviceId);
     bool clearAllSelectedMedia();
+    QString queueSelectedMediaImport(const QString &deviceId,
+        const QString &assetId);
+    QList<SelectedMediaImportRequest> selectedMediaImportRequests(
+        const QString &deviceId, int limit = 20) const;
+    bool isSelectedMediaImportRequested(const QString &deviceId,
+        const QString &requestId, const QString &assetId) const;
+    bool updateSelectedMediaImport(const QString &deviceId,
+        const QString &requestId, const QString &state,
+        const QString &errorCode = {});
+    bool failQueuedSelectedMediaImport(const QString &deviceId,
+        const QString &requestId, const QString &errorCode);
+    QString selectedMediaImportState(const QString &deviceId,
+        const QString &assetId) const;
 
 private:
     bool initialize();

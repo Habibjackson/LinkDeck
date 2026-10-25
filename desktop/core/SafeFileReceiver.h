@@ -15,6 +15,7 @@ struct FileOffer {
     QString senderIdentity;
     QString purpose = QStringLiteral("file");
     QString captureDate;
+    QString assetId;
 };
 
 class SafeFileReceiver final {

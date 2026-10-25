@@ -20,7 +20,8 @@ namespace linkdeck {
 class NetworkServer final : public QObject {
     Q_OBJECT
 public:
-    explicit NetworkServer(DeviceRepository *repository, QObject *parent = nullptr);
+    explicit NetworkServer(DeviceRepository *repository, QObject *parent = nullptr,
+        const QString &selectedPhotoRoot = {});
     ~NetworkServer() override;
 
     bool start(const DesktopIdentity &identity, QString *error, quint16 listenPort = 24801);
@@ -37,6 +38,7 @@ public:
     void rejectTransfer(const QString &transferId);
     std::optional<FileOffer> transferOffer(const QString &transferId) const;
     bool cancelOutgoingFile(const QString &deviceId, const QString &fileId);
+    bool clearSelectedMedia(const QString &deviceId = {});
 
 signals:
     void pendingPairingChanged();
@@ -84,6 +86,7 @@ private:
     void clearInvitation();
 
     DeviceRepository *m_repository;
+    QString m_selectedPhotoRoot;
     QSslServer m_server;
     QHash<QSslSocket *, Session> m_sessions;
     QHash<QString, QSslSocket *> m_pendingTransfers;
