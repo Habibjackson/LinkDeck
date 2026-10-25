@@ -38,6 +38,10 @@ class ServiceClient final : public QObject {
         NOTIFY selectedMediaChanged)
     Q_PROPERTY(QVariantList outgoingFiles READ outgoingFiles NOTIFY outgoingFilesChanged)
     Q_PROPERTY(QString fileStatus READ fileStatus NOTIFY outgoingFilesChanged)
+    Q_PROPERTY(bool startupAvailable READ startupAvailable NOTIFY startupChanged)
+    Q_PROPERTY(bool startupEnabled READ startupEnabled NOTIFY startupChanged)
+    Q_PROPERTY(bool startupBusy READ startupBusy NOTIFY startupChanged)
+    Q_PROPERTY(QString startupStatus READ startupStatus NOTIFY startupChanged)
 
 public:
     explicit ServiceClient(QObject *parent = nullptr);
@@ -63,6 +67,10 @@ public:
     QString photoImportStatus() const;
     QVariantList outgoingFiles() const;
     QString fileStatus() const;
+    bool startupAvailable() const;
+    bool startupEnabled() const;
+    bool startupBusy() const;
+    QString startupStatus() const;
 
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void revokeDevice(const QString &id);
@@ -88,6 +96,8 @@ public:
     Q_INVOKABLE void resetTransferInbox();
     Q_INVOKABLE void chooseFile(const QString &deviceId);
     Q_INVOKABLE void cancelOutgoingFile(const QString &deviceId, const QString &fileId);
+    Q_INVOKABLE void refreshStartup();
+    Q_INVOKABLE void setStartupEnabled(bool enabled);
     Q_INVOKABLE void quitAll();
 
 signals:
@@ -101,6 +111,7 @@ signals:
     void photosChanged();
     void selectedMediaChanged();
     void outgoingFilesChanged();
+    void startupChanged();
 
 private slots:
     void onSelectedMediaChanged();
@@ -146,6 +157,10 @@ private:
     QString m_photoImportStatus;
     QVariantList m_outgoingFiles;
     QString m_fileStatus;
+    bool m_startupAvailable = false;
+    bool m_startupEnabled = false;
+    bool m_startupBusy = false;
+    QString m_startupStatus;
 };
 
 } // namespace linkdeck

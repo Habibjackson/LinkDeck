@@ -41,6 +41,9 @@ a native DEB with the two binaries, D-Bus activation file, systemd user unit,
 and desktop launcher; `apt-get -s install` resolves its declared runtime and
 QML dependencies. The extracted package UI also loads offscreen with Ubuntu's
 Qt 6.10 QML modules. Clean installation and upgrade testing are still pending.
+The Settings page now exposes login startup through the systemd user manager;
+the unit is absent on the development host, so enabling and disabling it still
+need an installed-package test.
 
 ## Remaining Android MVP work, in dependency order
 

@@ -56,7 +56,10 @@ D-Bus. Closing the window does not stop the daemon. The desktop QR code opens
 LinkDeck on Android; users can also paste the invitation text in the phone app.
 An installed build adds a D-Bus activation entry for on-demand daemon startup
 and a systemd user unit. Enable `linkdeckd.service` in the user session for
-automatic startup at login. An Ubuntu 26.04 DEB can be built with
+automatic startup at login, or use the Settings toggle after installing the
+package. The toggle uses the [systemd user-manager API](https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.systemd1.html)
+and changes the next login without stopping an active connection.
+An Ubuntu 26.04 DEB can be built with
 `cpack --config build/CPackConfig.cmake -G DEB`; it must be configured and built
 against the distribution's Qt 6.10 development packages, not the local Qt 6.11
 toolchain. The package has passed dependency resolution simulation, but clean

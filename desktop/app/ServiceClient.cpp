@@ -3,6 +3,7 @@
 #include <QCoreApplication>
 #include <QDBusConnection>
 #include <QDBusInterface>
+#include <QDBusMessage>
 #include <QDBusPendingCallWatcher>
 #include <QDBusPendingReply>
 #include <QClipboard>
@@ -18,6 +19,9 @@ namespace linkdeck {
 namespace {
 constexpr auto ServiceName = "org.linkdeck.Service1";
 constexpr auto ObjectPath = "/org/linkdeck/Service1";
+constexpr auto SystemdName = "org.freedesktop.systemd1";
+constexpr auto SystemdPath = "/org/freedesktop/systemd1";
+constexpr auto UserUnit = "linkdeckd.service";
 }
 
 ServiceClient::ServiceClient(QObject *parent)
@@ -46,6 +50,7 @@ ServiceClient::ServiceClient(QObject *parent)
     });
     m_timer.start(5000);
     refresh();
+    refreshStartup();
 }
 
 bool ServiceClient::available() const { return m_available; }
@@ -70,6 +75,88 @@ bool ServiceClient::selectedMediaHasMore() const { return m_selectedMediaHasMore
 QString ServiceClient::photoImportStatus() const { return m_photoImportStatus; }
 QVariantList ServiceClient::outgoingFiles() const { return m_outgoingFiles; }
 QString ServiceClient::fileStatus() const { return m_fileStatus; }
+bool ServiceClient::startupAvailable() const { return m_startupAvailable; }
+bool ServiceClient::startupEnabled() const { return m_startupEnabled; }
+bool ServiceClient::startupBusy() const { return m_startupBusy; }
+QString ServiceClient::startupStatus() const { return m_startupStatus; }
+
+void ServiceClient::refreshStartup()
+{
+    if (m_startupBusy)
+        return;
+    QDBusInterface manager(QString::fromLatin1(SystemdName),
+        QString::fromLatin1(SystemdPath), QString::fromLatin1(SystemdName) +
+            QStringLiteral(".Manager"), QDBusConnection::sessionBus());
+    auto *watcher = new QDBusPendingCallWatcher(manager.asyncCall(
+        QStringLiteral("GetUnitFileState"), QString::fromLatin1(UserUnit)), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this,
+        [this, watcher]() {
+            QDBusPendingReply<QString> reply = *watcher;
+            watcher->deleteLater();
+            const QString state = reply.isError() ? QString() : reply.value();
+            m_startupAvailable = state == QLatin1String("enabled")
+                || state == QLatin1String("disabled")
+                || state == QLatin1String("enabled-runtime")
+                || state == QLatin1String("linked");
+            m_startupEnabled = state == QLatin1String("enabled")
+                || state == QLatin1String("enabled-runtime");
+            m_startupStatus = !m_startupAvailable
+                ? QStringLiteral("Startup control is unavailable. Install the desktop package or check the user service.")
+                : m_startupEnabled
+                    ? QStringLiteral("The background service starts at login.")
+                    : QStringLiteral("The service starts when LinkDeck opens.");
+            emit startupChanged();
+        });
+}
+
+void ServiceClient::setStartupEnabled(bool enabled)
+{
+    if (!m_startupAvailable || m_startupBusy || enabled == m_startupEnabled)
+        return;
+    m_startupBusy = true;
+    m_startupStatus = QStringLiteral("Updating startup setting…");
+    emit startupChanged();
+    QDBusInterface manager(QString::fromLatin1(SystemdName),
+        QString::fromLatin1(SystemdPath), QString::fromLatin1(SystemdName) +
+            QStringLiteral(".Manager"), QDBusConnection::sessionBus());
+    const QDBusPendingCall call = enabled
+        ? manager.asyncCall(QStringLiteral("EnableUnitFiles"),
+            QStringList{QString::fromLatin1(UserUnit)}, false, false)
+        : manager.asyncCall(QStringLiteral("DisableUnitFiles"),
+            QStringList{QString::fromLatin1(UserUnit)}, false);
+    auto *watcher = new QDBusPendingCallWatcher(call, this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this,
+        [this, watcher]() {
+            const QDBusMessage reply = watcher->reply();
+            watcher->deleteLater();
+            if (reply.type() == QDBusMessage::ErrorMessage) {
+                m_startupBusy = false;
+                m_startupStatus = QStringLiteral("Could not update the startup setting.");
+                emit startupChanged();
+                return;
+            }
+            QDBusInterface manager(QString::fromLatin1(SystemdName),
+                QString::fromLatin1(SystemdPath),
+                QString::fromLatin1(SystemdName) + QStringLiteral(".Manager"),
+                QDBusConnection::sessionBus());
+            auto *reload = new QDBusPendingCallWatcher(
+                manager.asyncCall(QStringLiteral("Reload")), this);
+            connect(reload, &QDBusPendingCallWatcher::finished, this,
+                [this, reload]() {
+                    const bool failed = reload->reply().type()
+                        == QDBusMessage::ErrorMessage;
+                    reload->deleteLater();
+                    m_startupBusy = false;
+                    if (failed) {
+                        m_startupStatus = QStringLiteral(
+                            "Startup changed, but systemd could not reload. Reopen LinkDeck to check it.");
+                        emit startupChanged();
+                    } else {
+                        refreshStartup();
+                    }
+                });
+        });
+}
 
 void ServiceClient::setOffline()
 {

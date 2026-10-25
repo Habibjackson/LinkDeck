@@ -819,6 +819,9 @@ Window {
                     Flickable {
                         id: settingsScroll
                         visible: root.page === 7
+                        onVisibleChanged: {
+                            if (visible) Service.refreshStartup()
+                        }
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         clip: true
@@ -839,6 +842,38 @@ Window {
                                 label: Theme.dark ? qsTr("Use light theme") : qsTr("Use dark theme")
                                 symbol: "◐"
                                 onClicked: Theme.dark = !Theme.dark
+                            }
+                            Text {
+                                text: qsTr("Background connection")
+                                color: Theme.text
+                                font.family: Theme.fontFamily
+                                font.pointSize: 17
+                                font.weight: Font.DemiBold
+                            }
+                            Text {
+                                width: Math.min(parent.width, 560)
+                                text: qsTr("The phone connection runs independently of this window. Choose whether the service starts when you log in.")
+                                color: Theme.secondaryText
+                                font.family: Theme.fontFamily
+                                font.pointSize: 10
+                                wrapMode: Text.WordWrap
+                            }
+                            NavButton {
+                                visible: Service.startupAvailable
+                                enabled: !Service.startupBusy
+                                label: Service.startupEnabled
+                                    ? qsTr("Turn off login startup")
+                                    : qsTr("Start at login")
+                                symbol: Service.startupEnabled ? "×" : "↗"
+                                onClicked: Service.setStartupEnabled(!Service.startupEnabled)
+                            }
+                            Text {
+                                width: Math.min(parent.width, 560)
+                                text: Service.startupStatus
+                                color: Theme.secondaryText
+                                font.family: Theme.fontFamily
+                                font.pointSize: 10
+                                wrapMode: Text.WordWrap
                             }
                             Text {
                                 text: qsTr("Notification history")
