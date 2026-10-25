@@ -1,0 +1,55 @@
+#pragma once
+
+#include "DeviceRepository.h"
+#include "NetworkServer.h"
+
+#include <QObject>
+#include <QTimer>
+#include <QVariantList>
+#include <QVariantMap>
+
+namespace linkdeck {
+
+class Service final : public QObject {
+    Q_OBJECT
+    Q_CLASSINFO("D-Bus Interface", "org.linkdeck.Service1")
+
+public:
+    explicit Service(DeviceRepository *repository, NetworkServer *network,
+        QObject *parent = nullptr);
+    void setNetworkState(bool ready, const QString &detail);
+
+public slots:
+    QString Version() const;
+    QVariantMap Status() const;
+    QVariantList Devices() const;
+    QVariantList SharedItems() const;
+    bool ClearSharedItems();
+    QVariantList Notifications() const;
+    bool ClearNotifications();
+    int NotificationRetentionDays() const;
+    bool SetNotificationRetentionDays(int days);
+    QString BeginPairing(const QString &endpointHost);
+    QVariantMap PendingPairing() const;
+    bool ApprovePairing(const QString &requestId);
+    void RejectPairing(const QString &requestId);
+    bool RevokeDevice(const QString &id);
+    void Quit();
+
+signals:
+    void DevicesChanged();
+    void PendingPairingChanged();
+    void StatusChanged();
+    void SharedItemsChanged();
+    void NotificationsChanged();
+    void NotificationRetentionChanged();
+
+private:
+    DeviceRepository *m_repository;
+    NetworkServer *m_network;
+    QString m_state = QStringLiteral("initializing");
+    QString m_detail = QStringLiteral("Checking secure credential storage");
+    QTimer m_retentionTimer;
+};
+
+} // namespace linkdeck

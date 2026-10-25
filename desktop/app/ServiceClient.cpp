@@ -1,0 +1,325 @@
+#include "ServiceClient.h"
+
+#include <QCoreApplication>
+#include <QDBusConnection>
+#include <QDBusInterface>
+#include <QDBusPendingCallWatcher>
+#include <QDBusPendingReply>
+#include <QClipboard>
+#include <QGuiApplication>
+
+namespace linkdeck {
+namespace {
+constexpr auto ServiceName = "org.linkdeck.Service1";
+constexpr auto ObjectPath = "/org/linkdeck/Service1";
+}
+
+ServiceClient::ServiceClient(QObject *parent)
+    : QObject(parent)
+    , m_devices(this)
+    , m_watcher(QString::fromLatin1(ServiceName), QDBusConnection::sessionBus(),
+          QDBusServiceWatcher::WatchForOwnerChange, this)
+{
+    connect(&m_watcher, &QDBusServiceWatcher::serviceOwnerChanged, this,
+        [this](const QString &, const QString &, const QString &newOwner) {
+            if (newOwner.isEmpty())
+                setOffline();
+            else
+                refresh();
+        });
+    connect(&m_timer, &QTimer::timeout, this, &ServiceClient::refresh);
+    m_invitationTimer.setSingleShot(true);
+    connect(&m_invitationTimer, &QTimer::timeout, this, [this]() {
+        m_invitation.clear();
+        m_pairingError = QStringLiteral("Invitation expired. Create a new one.");
+        emit pairingChanged();
+    });
+    m_timer.start(5000);
+    refresh();
+}
+
+bool ServiceClient::available() const { return m_available; }
+QString ServiceClient::state() const { return m_state; }
+QString ServiceClient::detail() const { return m_detail; }
+int ServiceClient::deviceCount() const { return m_deviceCount; }
+QAbstractItemModel *ServiceClient::devices() { return &m_devices; }
+QString ServiceClient::invitation() const { return m_invitation; }
+QVariantMap ServiceClient::pendingPairing() const { return m_pendingPairing; }
+QString ServiceClient::pairingError() const { return m_pairingError; }
+QVariantList ServiceClient::sharedItems() const { return m_sharedItems; }
+QVariantList ServiceClient::notifications() const { return m_notifications; }
+int ServiceClient::notificationRetentionDays() const { return m_notificationRetentionDays; }
+
+void ServiceClient::setOffline()
+{
+    m_available = false;
+    m_state = QStringLiteral("offline");
+    m_detail = QStringLiteral("Background service is not running");
+    m_deviceCount = 0;
+    m_devices.replace({});
+    m_invitation.clear();
+    m_invitationTimer.stop();
+    m_pendingPairing.clear();
+    m_sharedItems.clear();
+    m_notifications.clear();
+    emit stateChanged();
+    emit pairingChanged();
+    emit sharedItemsChanged();
+    emit notificationsChanged();
+}
+
+void ServiceClient::refresh()
+{
+    fetchStatus();
+    fetchDevices();
+    fetchPendingPairing();
+    fetchSharedItems();
+    fetchNotifications();
+    fetchNotificationRetention();
+}
+
+void ServiceClient::fetchNotificationRetention()
+{
+    if (!m_available)
+        return;
+    QDBusInterface service(QString::fromLatin1(ServiceName), QString::fromLatin1(ObjectPath),
+        QString::fromLatin1(ServiceName), QDBusConnection::sessionBus());
+    auto *watcher = new QDBusPendingCallWatcher(
+        service.asyncCall(QStringLiteral("NotificationRetentionDays")), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher]() {
+        QDBusPendingReply<int> reply = *watcher;
+        watcher->deleteLater();
+        if (!reply.isError() && m_notificationRetentionDays != reply.value()) {
+            m_notificationRetentionDays = reply.value();
+            emit notificationRetentionChanged();
+        }
+    });
+}
+
+void ServiceClient::setNotificationRetentionDays(int days)
+{
+    if (!m_available || (days != 0 && days != 7 && days != 30))
+        return;
+    QDBusInterface service(QString::fromLatin1(ServiceName), QString::fromLatin1(ObjectPath),
+        QString::fromLatin1(ServiceName), QDBusConnection::sessionBus());
+    auto *watcher = new QDBusPendingCallWatcher(
+        service.asyncCall(QStringLiteral("SetNotificationRetentionDays"), days), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher]() {
+        watcher->deleteLater();
+        fetchNotificationRetention();
+        fetchNotifications();
+    });
+}
+
+void ServiceClient::fetchNotifications()
+{
+    if (!m_available)
+        return;
+    QDBusInterface service(QString::fromLatin1(ServiceName), QString::fromLatin1(ObjectPath),
+        QString::fromLatin1(ServiceName), QDBusConnection::sessionBus());
+    auto *watcher = new QDBusPendingCallWatcher(
+        service.asyncCall(QStringLiteral("Notifications")), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher]() {
+        QDBusPendingReply<QVariantList> reply = *watcher;
+        watcher->deleteLater();
+        if (!reply.isError() && m_notifications != reply.value()) {
+            m_notifications = reply.value();
+            emit notificationsChanged();
+        }
+    });
+}
+
+void ServiceClient::clearNotifications()
+{
+    if (!m_available)
+        return;
+    QDBusInterface service(QString::fromLatin1(ServiceName), QString::fromLatin1(ObjectPath),
+        QString::fromLatin1(ServiceName), QDBusConnection::sessionBus());
+    auto *watcher = new QDBusPendingCallWatcher(
+        service.asyncCall(QStringLiteral("ClearNotifications")), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher]() {
+        watcher->deleteLater();
+        fetchNotifications();
+    });
+}
+
+void ServiceClient::fetchSharedItems()
+{
+    if (!m_available)
+        return;
+    QDBusInterface service(QString::fromLatin1(ServiceName), QString::fromLatin1(ObjectPath),
+        QString::fromLatin1(ServiceName), QDBusConnection::sessionBus());
+    auto *watcher = new QDBusPendingCallWatcher(
+        service.asyncCall(QStringLiteral("SharedItems")), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher]() {
+        QDBusPendingReply<QVariantList> reply = *watcher;
+        watcher->deleteLater();
+        if (!reply.isError() && m_sharedItems != reply.value()) {
+            m_sharedItems = reply.value();
+            emit sharedItemsChanged();
+        }
+    });
+}
+
+void ServiceClient::clearSharedItems()
+{
+    if (!m_available)
+        return;
+    QDBusInterface service(QString::fromLatin1(ServiceName), QString::fromLatin1(ObjectPath),
+        QString::fromLatin1(ServiceName), QDBusConnection::sessionBus());
+    auto *watcher = new QDBusPendingCallWatcher(
+        service.asyncCall(QStringLiteral("ClearSharedItems")), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher]() {
+        watcher->deleteLater();
+        fetchSharedItems();
+    });
+}
+
+void ServiceClient::copyText(const QString &text)
+{
+    if (text.size() <= 16384)
+        QGuiApplication::clipboard()->setText(text);
+}
+
+void ServiceClient::fetchPendingPairing()
+{
+    if (!m_available)
+        return;
+    QDBusInterface service(QString::fromLatin1(ServiceName), QString::fromLatin1(ObjectPath),
+        QString::fromLatin1(ServiceName), QDBusConnection::sessionBus());
+    auto *watcher = new QDBusPendingCallWatcher(
+        service.asyncCall(QStringLiteral("PendingPairing")), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher]() {
+        QDBusPendingReply<QVariantMap> reply = *watcher;
+        watcher->deleteLater();
+        if (!reply.isError() && m_pendingPairing != reply.value()) {
+            m_pendingPairing = reply.value();
+            emit pairingChanged();
+        }
+    });
+}
+
+void ServiceClient::beginPairing(const QString &endpointHost)
+{
+    if (!m_available)
+        return;
+    m_pairingError.clear();
+    QDBusInterface service(QString::fromLatin1(ServiceName), QString::fromLatin1(ObjectPath),
+        QString::fromLatin1(ServiceName), QDBusConnection::sessionBus());
+    auto *watcher = new QDBusPendingCallWatcher(
+        service.asyncCall(QStringLiteral("BeginPairing"), endpointHost), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher]() {
+        QDBusPendingReply<QString> reply = *watcher;
+        watcher->deleteLater();
+        m_invitation = reply.isError() ? QString() : reply.value();
+        if (m_invitation.isEmpty())
+            m_pairingError = QStringLiteral("Could not create an invitation. Check the service and address.");
+        else
+            m_invitationTimer.start(120000);
+        emit pairingChanged();
+    });
+}
+
+void ServiceClient::approvePairing()
+{
+    const QString id = m_pendingPairing.value(QStringLiteral("requestId")).toString();
+    if (!m_available || id.isEmpty())
+        return;
+    QDBusInterface service(QString::fromLatin1(ServiceName), QString::fromLatin1(ObjectPath),
+        QString::fromLatin1(ServiceName), QDBusConnection::sessionBus());
+    auto *watcher = new QDBusPendingCallWatcher(
+        service.asyncCall(QStringLiteral("ApprovePairing"), id), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher]() {
+        QDBusPendingReply<bool> reply = *watcher;
+        watcher->deleteLater();
+        if (reply.isError() || !reply.value())
+            m_pairingError = QStringLiteral("Pairing approval failed or expired.");
+        else
+            m_invitation.clear();
+        if (!reply.isError() && reply.value())
+            m_invitationTimer.stop();
+        m_pendingPairing.clear();
+        emit pairingChanged();
+        refresh();
+    });
+}
+
+void ServiceClient::rejectPairing()
+{
+    const QString id = m_pendingPairing.value(QStringLiteral("requestId")).toString();
+    if (!m_available || id.isEmpty())
+        return;
+    QDBusInterface service(QString::fromLatin1(ServiceName), QString::fromLatin1(ObjectPath),
+        QString::fromLatin1(ServiceName), QDBusConnection::sessionBus());
+    service.asyncCall(QStringLiteral("RejectPairing"), id);
+    m_pendingPairing.clear();
+    emit pairingChanged();
+}
+
+void ServiceClient::clearInvitation()
+{
+    m_invitation.clear();
+    m_invitationTimer.stop();
+    m_pairingError.clear();
+    emit pairingChanged();
+}
+
+void ServiceClient::fetchStatus()
+{
+    QDBusInterface service(QString::fromLatin1(ServiceName), QString::fromLatin1(ObjectPath),
+        QString::fromLatin1(ServiceName), QDBusConnection::sessionBus());
+    auto *watcher = new QDBusPendingCallWatcher(service.asyncCall(QStringLiteral("Status")), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher]() {
+        QDBusPendingReply<QVariantMap> reply = *watcher;
+        watcher->deleteLater();
+        if (reply.isError()) {
+            setOffline();
+            return;
+        }
+        const QVariantMap status = reply.value();
+        m_available = true;
+        m_state = status.value(QStringLiteral("state")).toString();
+        m_detail = status.value(QStringLiteral("detail")).toString();
+        m_deviceCount = status.value(QStringLiteral("deviceCount")).toInt();
+        emit stateChanged();
+    });
+}
+
+void ServiceClient::fetchDevices()
+{
+    QDBusInterface service(QString::fromLatin1(ServiceName), QString::fromLatin1(ObjectPath),
+        QString::fromLatin1(ServiceName), QDBusConnection::sessionBus());
+    auto *watcher = new QDBusPendingCallWatcher(service.asyncCall(QStringLiteral("Devices")), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher]() {
+        QDBusPendingReply<QVariantList> reply = *watcher;
+        watcher->deleteLater();
+        if (!reply.isError())
+            m_devices.replace(reply.value());
+    });
+}
+
+void ServiceClient::revokeDevice(const QString &id)
+{
+    if (!m_available || id.isEmpty())
+        return;
+    QDBusInterface service(QString::fromLatin1(ServiceName), QString::fromLatin1(ObjectPath),
+        QString::fromLatin1(ServiceName), QDBusConnection::sessionBus());
+    auto *watcher = new QDBusPendingCallWatcher(
+        service.asyncCall(QStringLiteral("RevokeDevice"), id), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher]() {
+        watcher->deleteLater();
+        refresh();
+    });
+}
+
+void ServiceClient::quitAll()
+{
+    if (m_available) {
+        QDBusInterface service(QString::fromLatin1(ServiceName), QString::fromLatin1(ObjectPath),
+            QString::fromLatin1(ServiceName), QDBusConnection::sessionBus());
+        service.asyncCall(QStringLiteral("Quit"));
+    }
+    QCoreApplication::quit();
+}
+
+} // namespace linkdeck

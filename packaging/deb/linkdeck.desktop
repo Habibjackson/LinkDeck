@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=LinkDeck
+Comment=Connect a phone to this Linux desktop
+Exec=linkdeck
+Icon=phone
+Categories=Utility;Network;
+Terminal=false
+StartupNotify=true

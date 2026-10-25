@@ -1,0 +1,11 @@
+/build/
+/cmake-build-*/
+/.qt/
+/.gradle/
+/android/.gradle/
+/android/local.properties
+/android/**/build/
+/.idea/
+*.user
+*.swp
+*.part

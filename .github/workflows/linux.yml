@@ -1,0 +1,31 @@
+name: Linux
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  desktop:
+    runs-on: ubuntu-latest
+    container: ubuntu:26.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build libssl-dev libqrencode-dev \
+            qt6-base-dev qt6-declarative-dev qt6-tools-dev-tools \
+            qtkeychain-qt6-dev libqt6sql6-sqlite \
+            qml6-module-qtquick qml6-module-qtquick-layouts \
+            qml6-module-qtquick-templates dbus-bin dbus-daemon
+      - name: Configure
+        run: cmake -S . -B build -G Ninja
+      - name: Build
+        run: cmake --build build --parallel 2
+      - name: Test
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: ctest --test-dir build --output-on-failure
+      - name: Lint QML
+        run: cmake --build build --target linkdeck_qmllint

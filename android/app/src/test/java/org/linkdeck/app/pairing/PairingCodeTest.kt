@@ -1,0 +1,22 @@
+package org.linkdeck.app.pairing
+
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
+import org.junit.Test
+import java.time.Instant
+import java.util.Base64
+
+class PairingCodeTest {
+    @Test fun acceptsOnlyShortLivedInvitations() {
+        val now = Instant.parse("2026-10-25T00:00:00Z")
+        val json = JSONObject().put("v", 1).put("host", "192.168.1.12")
+            .put("port", 45123).put("certificateSha256", "a".repeat(64))
+            .put("token", Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(16)))
+            .put("expiresAt", now.plusSeconds(120).toString())
+        assertEquals(45123, PairingCode.parse(json.toString(), now).port)
+        assertThrows(IllegalArgumentException::class.java) {
+            PairingCode.parse(json.toString(), now.plusSeconds(121))
+        }
+    }
+}

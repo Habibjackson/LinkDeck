@@ -1,0 +1,77 @@
+#pragma once
+
+#include <QList>
+#include <QSet>
+#include <QSqlDatabase>
+#include <QString>
+#include <optional>
+
+namespace linkdeck {
+
+struct Device {
+    QString id;
+    QString name;
+    QString platform;
+    QString publicKeyFingerprint;
+    QString lastSeen;
+};
+
+struct SharedItem {
+    QString id;
+    QString deviceId;
+    QString kind;
+    QString text;
+    QString receivedAt;
+};
+
+struct PhoneNotification {
+    QString deviceId;
+    QString sourceKey;
+    QString packageName;
+    QString app;
+    QString title;
+    QString body;
+    QString postedAt;
+    QString removedAt;
+};
+
+enum class NotificationWriteResult { Error, Unchanged, Changed };
+
+class DeviceRepository final {
+public:
+    explicit DeviceRepository(const QString &databasePath);
+    ~DeviceRepository();
+    DeviceRepository(const DeviceRepository &) = delete;
+    DeviceRepository &operator=(const DeviceRepository &) = delete;
+
+    bool isOpen() const;
+    QString error() const;
+    QList<Device> devices() const;
+    std::optional<Device> deviceByFingerprint(const QString &fingerprint) const;
+    bool addDevice(const Device &device);
+    bool revokeDevice(const QString &id);
+    bool updateLastSeen(const QString &id);
+    bool recordSharedText(const SharedItem &item);
+    QList<SharedItem> sharedItems(int limit = 50) const;
+    bool clearSharedItems();
+    NotificationWriteResult upsertNotification(const PhoneNotification &notification);
+    NotificationWriteResult removeNotification(const QString &deviceId,
+        const QString &sourceKey);
+    bool removeNotificationsExcept(const QString &deviceId,
+        const QSet<QString> &activeKeys);
+    QList<PhoneNotification> notifications(int limit = 100) const;
+    bool clearNotifications();
+    int notificationRetentionDays() const;
+    bool setNotificationRetentionDays(int days);
+    bool pruneNotificationHistory();
+
+private:
+    bool initialize();
+    bool execute(const QString &sql);
+
+    QString m_connectionName;
+    QSqlDatabase m_database;
+    QString m_error;
+};
+
+} // namespace linkdeck

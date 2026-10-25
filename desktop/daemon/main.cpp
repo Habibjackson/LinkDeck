@@ -1,0 +1,56 @@
+#include "DeviceRepository.h"
+#include "DiscoveryPublisher.h"
+#include "IdentityVault.h"
+#include "NetworkServer.h"
+#include "SecretServiceStore.h"
+#include "Service.h"
+
+#include <QCoreApplication>
+#include <QDBusConnection>
+#include <QDir>
+#include <QStandardPaths>
+#include <QTextStream>
+#include <QTimer>
+
+int main(int argc, char *argv[])
+{
+    QCoreApplication app(argc, argv);
+    QCoreApplication::setOrganizationName(QStringLiteral("LinkDeck"));
+    QCoreApplication::setApplicationName(QStringLiteral("linkdeckd"));
+
+    const QString dataDirectory = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    linkdeck::DeviceRepository repository(dataDirectory + QStringLiteral("/linkdeck.sqlite"));
+    if (!repository.isOpen()) {
+        QTextStream(stderr) << "Cannot open LinkDeck data store: " << repository.error() << '\n';
+        return 1;
+    }
+
+    QDBusConnection bus = QDBusConnection::sessionBus();
+    linkdeck::NetworkServer network(&repository);
+    linkdeck::DiscoveryPublisher discovery;
+    linkdeck::Service service(&repository, &network);
+    if (!bus.registerService(QStringLiteral("org.linkdeck.Service1"))
+        || !bus.registerObject(QStringLiteral("/org/linkdeck/Service1"), &service,
+            QDBusConnection::ExportAllSlots | QDBusConnection::ExportAllSignals)) {
+        QTextStream(stderr) << "Cannot register LinkDeck D-Bus service\n";
+        return 2;
+    }
+    QTimer::singleShot(0, &app, [&service, &network, &discovery]() {
+        linkdeck::SecretServiceStore secrets;
+        const linkdeck::IdentityLoad identity = linkdeck::loadOrCreateDesktopIdentity(secrets);
+        QString error;
+        bool overrideOkay = false;
+        const QByteArray portOverride = qgetenv("LINKDECK_LISTEN_PORT");
+        const uint overridePort = portOverride.toUInt(&overrideOkay);
+        const quint16 port = overrideOkay && overridePort <= 65535
+            ? quint16(overridePort) : quint16(24801);
+        const bool ready = identity.identity && network.start(*identity.identity, &error, port);
+        if (ready)
+            discovery.publish(network.port());
+        service.setNetworkState(ready, ready
+                ? QStringLiteral("Ready for secure local pairing")
+                : identity.identity ? QStringLiteral("Cannot open secure network listener")
+                                    : QStringLiteral("Secure credential storage is unavailable or locked"));
+    });
+    return app.exec();
+}

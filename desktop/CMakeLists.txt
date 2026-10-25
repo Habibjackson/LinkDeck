@@ -1,0 +1,5 @@
+add_subdirectory(core)
+add_subdirectory(adapters/storage)
+add_subdirectory(adapters/network)
+add_subdirectory(daemon)
+add_subdirectory(app)

@@ -1,0 +1,4 @@
+find_package(Qt6Keychain 0.15 REQUIRED)
+add_library(linkdeck_secret_store STATIC SecretServiceStore.cpp)
+target_include_directories(linkdeck_secret_store PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(linkdeck_secret_store PUBLIC linkdeck_core Qt6Keychain::Qt6Keychain)

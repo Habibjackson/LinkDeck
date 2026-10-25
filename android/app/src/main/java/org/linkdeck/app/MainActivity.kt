@@ -1,0 +1,376 @@
+package org.linkdeck.app
+
+import android.Manifest
+import android.app.Activity
+import android.app.NotificationManager
+import android.content.ComponentName
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.util.Log
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.text.InputFilter
+import org.linkdeck.app.discovery.DesktopDiscovery
+import org.linkdeck.app.connection.DesktopConnectionService
+import org.linkdeck.app.pairing.PairingCode
+import org.linkdeck.app.pairing.PairingClient
+import org.linkdeck.app.pairing.TrustedDesktopStore
+import org.linkdeck.app.notifications.LinkDeckNotificationListener
+import org.linkdeck.app.notifications.NotificationPreferences
+import java.util.Base64
+import java.util.concurrent.Executors
+
+class MainActivity : Activity() {
+    private lateinit var status: TextView
+    private lateinit var candidates: TextView
+    private lateinit var discovery: DesktopDiscovery
+    private lateinit var trustedStore: TrustedDesktopStore
+    private lateinit var pairingText: EditText
+    private lateinit var sharedText: EditText
+    private lateinit var notificationAccessStatus: TextView
+    private lateinit var notificationApps: LinearLayout
+    private lateinit var forwardingToggle: CheckBox
+    private var manualAddress: String? = null
+    private val worker = Executors.newSingleThreadExecutor()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(32, 32, 32, 32)
+        }
+        val scroll = ScrollView(this).apply { addView(column) }
+        setContentView(scroll)
+        trustedStore = TrustedDesktopStore(this)
+
+        column.addView(TextView(this).apply {
+            text = "LinkDeck"
+            textSize = 28f
+        })
+        status = TextView(this).apply {
+            text = if (trustedStore.current() == null) "No desktop is paired"
+                else "Desktop paired. Tap Check connection to verify it is available."
+        }
+        column.addView(status)
+        candidates = TextView(this).apply { text = "No desktop discovered" }
+        column.addView(candidates)
+
+        discovery = DesktopDiscovery(this) { found ->
+            runOnUiThread {
+                candidates.text = if (found.isEmpty()) "No desktop discovered"
+                    else found.joinToString("\n") { "${it.name} · ${it.host}:${it.port}" }
+            }
+        }
+        column.addView(Button(this).apply {
+            text = "Find nearby desktops"
+            setOnClickListener {
+                if (localNetworkReady()) {
+                    discovery.start()
+                    status.text = "Searching the local network"
+                }
+            }
+        })
+
+        val manualHost = EditText(this).apply {
+            hint = "Desktop address when discovery is blocked"
+            inputType = android.text.InputType.TYPE_CLASS_TEXT
+        }
+        column.addView(manualHost, ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT)
+        column.addView(Button(this).apply {
+            text = "Use manual address"
+            setOnClickListener {
+                val host = manualHost.text.toString().trim()
+                if (host.isEmpty()) {
+                    manualAddress = null
+                    status.text = "Using the address in the invitation"
+                } else if (PairingCode.validHost(host)) {
+                    manualAddress = host
+                    status.text = "Using manual address $host for pairing"
+                } else {
+                    status.text = "Invalid desktop address"
+                }
+            }
+        })
+
+        pairingText = EditText(this).apply {
+            hint = "Pairing QR text"
+            minLines = 2
+        }
+        column.addView(pairingText, ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT)
+        column.addView(Button(this).apply {
+            text = "Pair with desktop"
+            setOnClickListener {
+                if (!localNetworkReady()) return@setOnClickListener
+                val invitation = try {
+                    val parsed = PairingCode.parse(pairingText.text.toString())
+                    manualAddress?.let { parsed.withHost(it) } ?: parsed
+                } catch (_: Exception) {
+                    status.text = "Invalid or expired pairing invitation"
+                    return@setOnClickListener
+                }
+                status.text = "Connecting securely to desktop…"
+                worker.execute {
+                    try {
+                        val trusted = PairingClient().enroll(invitation, Build.MODEL) {
+                            runOnUiThread {
+                                status.text = "Check the desktop and approve this phone"
+                            }
+                        }
+                        trustedStore.save(trusted)
+                        runOnUiThread {
+                            status.text = "Paired and authenticated with desktop"
+                            startBackgroundConnection()
+                        }
+                    } catch (failure: Exception) {
+                        Log.e("LinkDeckPairing", "Enrollment failed", failure)
+                        runOnUiThread {
+                            status.text = "Pairing failed: ${failure.message ?: "connection error"}"
+                        }
+                    }
+                }
+            }
+        })
+        column.addView(Button(this).apply {
+            text = "Check connection"
+            setOnClickListener {
+                if (!localNetworkReady()) return@setOnClickListener
+                val trusted = trustedStore.current()
+                if (trusted == null) {
+                    status.text = "Pair a desktop first"
+                    return@setOnClickListener
+                }
+                status.text = "Checking desktop identity…"
+                worker.execute {
+                    try {
+                        PairingClient().checkConnection(trusted)
+                        runOnUiThread { status.text = "Desktop authenticated and available" }
+                    } catch (failure: Exception) {
+                        runOnUiThread {
+                            status.text = "Connection failed: ${failure.message ?: "network error"}"
+                        }
+                    }
+                }
+            }
+        })
+        column.addView(Button(this).apply {
+            text = "Keep connected in background"
+            setOnClickListener {
+                if (!localNetworkReady()) return@setOnClickListener
+                if (trustedStore.current() == null) {
+                    status.text = "Pair a desktop first"
+                    return@setOnClickListener
+                }
+                trustedStore.setAutoConnectEnabled(true)
+                startBackgroundConnection()
+                status.text = "Background connection enabled"
+            }
+        })
+        column.addView(Button(this).apply {
+            text = "Disconnect background service"
+            setOnClickListener {
+                trustedStore.setAutoConnectEnabled(false)
+                startService(Intent(this@MainActivity, DesktopConnectionService::class.java)
+                    .setAction(DesktopConnectionService.ACTION_STOP))
+                status.text = "Background connection stopped for this device"
+            }
+        })
+        column.addView(Button(this).apply {
+            text = "Forget desktop"
+            setOnClickListener {
+                trustedStore.clear()
+                startService(Intent(this@MainActivity, DesktopConnectionService::class.java)
+                    .setAction(DesktopConnectionService.ACTION_STOP))
+                status.text = "Desktop forgotten on this phone"
+            }
+        })
+        column.addView(TextView(this).apply {
+            text = "Notification forwarding"
+            textSize = 18f
+        })
+        notificationAccessStatus = TextView(this)
+        column.addView(notificationAccessStatus)
+        column.addView(Button(this).apply {
+            text = "Open notification access settings"
+            setOnClickListener {
+                startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+            }
+        })
+        forwardingToggle = CheckBox(this).apply {
+            text = "Forward selected app notifications"
+            isChecked = NotificationPreferences(this@MainActivity).enabled
+            setOnCheckedChangeListener { _, checked ->
+                if (checked && !hasNotificationAccess()) {
+                    isChecked = false
+                    status.text = "Grant notification access in Android settings first"
+                } else {
+                    NotificationPreferences(this@MainActivity).enabled = checked
+                    status.text = if (checked) "Selected apps can forward notifications"
+                        else "Notification forwarding is off"
+                }
+            }
+        }
+        column.addView(forwardingToggle)
+        column.addView(TextView(this).apply {
+            text = "Select apps below. No app is selected by default."
+        })
+        notificationApps = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        column.addView(notificationApps)
+        column.addView(Button(this).apply {
+            text = "Refresh notification app list"
+            setOnClickListener { renderNotificationApps() }
+        })
+        column.addView(TextView(this).apply { text = "Share text or a link"; textSize = 18f })
+        sharedText = EditText(this).apply {
+            hint = "Text or https:// link"
+            minLines = 2
+            filters = arrayOf(InputFilter.LengthFilter(16384))
+        }
+        column.addView(sharedText, ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT)
+        column.addView(Button(this).apply {
+            text = "Send to desktop"
+            setOnClickListener {
+                if (!localNetworkReady()) return@setOnClickListener
+                val desktop = trustedStore.current()
+                val value = sharedText.text.toString().trim()
+                if (desktop == null || value.isEmpty() || value.toByteArray().size > 16384) {
+                    status.text = "Pair a desktop and enter up to 16 KiB of text"
+                    return@setOnClickListener
+                }
+                val kind = if (Regex("^https?://\\S+$", RegexOption.IGNORE_CASE).matches(value))
+                    "url" else "text"
+                status.text = "Sending shared content securely…"
+                worker.execute {
+                    try {
+                        PairingClient().shareText(desktop, value, kind)
+                        runOnUiThread { status.text = "Shared content saved on desktop" }
+                    } catch (failure: Exception) {
+                        runOnUiThread {
+                            status.text = "Sharing failed: ${failure.message ?: "connection error"}"
+                        }
+                    }
+                }
+            }
+        })
+        readPairingLink(intent)
+        readSharedIntent(intent)
+        if (trustedStore.current() != null && trustedStore.autoConnectEnabled()
+            && (Build.VERSION.SDK_INT < 37 || checkSelfPermission(
+                "android.permission.ACCESS_LOCAL_NETWORK") == PackageManager.PERMISSION_GRANTED)) {
+            startBackgroundConnection()
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        readPairingLink(intent)
+        readSharedIntent(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        notificationAccessStatus.text = if (hasNotificationAccess())
+            "Android notification access granted" else "Android notification access required"
+        if (!hasNotificationAccess() && forwardingToggle.isChecked)
+            forwardingToggle.isChecked = false
+        renderNotificationApps()
+    }
+
+    private fun hasNotificationAccess(): Boolean =
+        getSystemService(NotificationManager::class.java).isNotificationListenerAccessGranted(
+            ComponentName(this, LinkDeckNotificationListener::class.java))
+
+    private fun renderNotificationApps() {
+        notificationApps.removeAllViews()
+        val preferences = NotificationPreferences(this)
+        val packages = preferences.observedPackages().sorted()
+        if (packages.isEmpty()) {
+            notificationApps.addView(TextView(this).apply {
+                text = "Apps will appear here after they post a notification."
+            })
+            return
+        }
+        for (packageName in packages) {
+            val label = try {
+                packageManager.getApplicationLabel(
+                    packageManager.getApplicationInfo(packageName, 0)).toString()
+            } catch (_: Exception) {
+                packageName
+            }
+            notificationApps.addView(CheckBox(this).apply {
+                text = "$label ($packageName)"
+                isChecked = packageName in preferences.allowedPackages()
+                setOnCheckedChangeListener { _, selected ->
+                    preferences.setAllowed(packageName, selected)
+                }
+            })
+        }
+    }
+
+    private fun readSharedIntent(intent: Intent) {
+        if (intent.action != Intent.ACTION_SEND || intent.type != "text/plain") return
+        val value = intent.getStringExtra(Intent.EXTRA_TEXT) ?: return
+        if (value.toByteArray(Charsets.UTF_8).size > 16384) {
+            status.text = "Shared text is too large"
+            return
+        }
+        sharedText.setText(value)
+        status.text = "Review the text, then tap Send to desktop"
+    }
+
+    private fun readPairingLink(intent: Intent) {
+        if (intent.action != Intent.ACTION_VIEW || intent.data?.scheme != "linkdeck"
+            || intent.data?.host != "pair") return
+        try {
+            val encoded = intent.data?.getQueryParameter("data") ?: return
+            require(encoded.length <= 4096)
+            val decoded = String(Base64.getUrlDecoder().decode(encoded), Charsets.UTF_8)
+            PairingCode.parse(decoded)
+            pairingText.setText(decoded)
+            status.text = "Invitation received. Tap Pair with desktop."
+        } catch (_: Exception) {
+            status.text = "Invalid or expired pairing link"
+        }
+    }
+
+    private fun localNetworkReady(): Boolean {
+        if (Build.VERSION.SDK_INT < 37) return true
+        val permission = "android.permission.ACCESS_LOCAL_NETWORK"
+        if (checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) return true
+        requestPermissions(arrayOf(permission), 1001)
+        status.text = "Local-network permission is needed for discovery"
+        return false
+    }
+
+    private fun startBackgroundConnection() {
+        startForegroundService(Intent(this, DesktopConnectionService::class.java))
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int, permissions: Array<out String>, grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 1001) {
+            status.text = if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED)
+                "Local-network permission granted; tap Find nearby desktops"
+            else "Local-network access denied; enable it in Android settings"
+        }
+    }
+
+    override fun onDestroy() {
+        discovery.stop()
+        worker.shutdownNow()
+        super.onDestroy()
+    }
+}

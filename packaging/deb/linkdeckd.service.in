@@ -1,0 +1,12 @@
+[Unit]
+Description=LinkDeck phone companion service
+
+[Service]
+Type=simple
+ExecStart=@CMAKE_INSTALL_FULL_BINDIR@/linkdeckd
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

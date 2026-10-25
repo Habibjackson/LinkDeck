@@ -1,0 +1,64 @@
+# LinkDeck
+
+LinkDeck is an Android-first native Linux phone companion. This repository
+currently contains a C++20/Qt 6 user daemon, a Qt Quick desktop shell, and a
+Kotlin Android client. It implements QR invitation links, mutual TLS with pinned
+device certificates, explicit desktop approval, trusted-device storage,
+revocation, DNS-SD advertisement/discovery, foreground Android reconnection,
+user-initiated text/link sharing, and selected Android notification forwarding.
+The desktop stores notification history with an adjustable retention period and
+shows privacy-safe native alerts. The desktop also has a tested safe
+incoming-file receiver, which is not yet connected to a mobile transfer workflow.
+
+The application is **in development**. Background reconnect works on the
+tested phone and LAN, but boot and network-change behavior need further tests.
+File transfer, photos, notification actions, messaging, and calls are not
+implemented. The UI hides unsupported controls. Cellular call support
+remains gated on a real HFP audio/control test; a connected phone without a
+test call does not pass that gate. iOS requires a Mac and physical iPhone.
+
+## Desktop build
+
+The tested host is Ubuntu 26.04 with Qt 6.11.1, GCC 15, and CMake 4.2. The
+minimum Qt version is 6.10. Required development dependencies are Qt Core,
+DBus, Network, Qml, Quick, Sql, Test, and Widgets; OpenSSL; QtKeychain;
+libqrencode; and the Qt SQLite plugin. Avahi is used for DNS-SD when available;
+the manual address in the invitation works without it.
+
+```sh
+cmake -S . -B build -DCMAKE_PREFIX_PATH=/path/to/Qt/gcc_64
+cmake --build build
+ctest --test-dir build --output-on-failure
+cmake --build build --target linkdeck_qmllint
+```
+
+Run `build/desktop/daemon/linkdeckd` in a graphical session, then
+`build/desktop/app/linkdeck`. The UI speaks to the daemon over the user session
+D-Bus. Closing the window does not stop the daemon. The desktop QR code opens
+LinkDeck on Android; users can also paste the invitation text in the phone app.
+
+## Android build
+
+Install Android SDK platform 37 and build tools with a JDK 17, then run:
+
+```sh
+cd android
+./gradlew :app:assembleDebug :app:testDebugUnitTest
+```
+
+The debug APK is for local testing. It requests internet and, on API 37+, local
+network access. Notification forwarding is off until the user grants listener
+access in Android settings, enables forwarding, and selects source apps in
+LinkDeck. No SMS, call-log, or broad storage permission is requested.
+
+## Design and validation
+
+`protocol/v1.md` defines the control envelope. `docs/adr/` records the
+architecture and `docs/feasibility/hardware.md` records physical-device tests.
+The physical Samsung SM-M536B completed mutual TLS enrollment and a fresh
+authenticated connection, text sharing, and a selected test notification on
+2026-10-25. It did not perform a cellular call.
+
+LinkDeck's own source is Apache-2.0. Qt, QtKeychain, and libqrencode are
+dynamically linked; packaging must preserve their license notices and meet
+their applicable LGPL/BSD requirements.
