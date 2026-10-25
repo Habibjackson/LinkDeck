@@ -5,6 +5,7 @@ import android.content.ContentValues
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.provider.MediaStore
+import android.provider.DocumentsContract
 import android.os.Environment
 import android.webkit.MimeTypeMap
 import org.json.JSONObject
@@ -179,6 +180,9 @@ class PairingClient {
 
     fun publishDesktopFile(context: Context, file: DesktopFile, ready: File): String {
         require(ready.isFile && ready.length() == file.size)
+        val selectedTree = PhoneSaveDestination(context).selectedTree()
+        if (selectedTree != null)
+            return publishDesktopFileToFolder(context, selectedTree, file, ready)
         val resolver = context.contentResolver
         val extension = file.fileName.substringAfterLast('.', "").lowercase()
         val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension)
@@ -194,33 +198,7 @@ class PairingClient {
             ?: error("Cannot create a pending Downloads entry")
         var publishedSuccessfully = false
         try {
-            val digest = MessageDigest.getInstance("SHA-256")
-            resolver.openOutputStream(uri, "w")?.use { target ->
-                FileInputStream(ready).use { source ->
-                    val buffer = ByteArray(1024 * 1024)
-                    while (true) {
-                        val count = source.read(buffer)
-                        if (count < 0) break
-                        if (count == 0) continue
-                        target.write(buffer, 0, count)
-                        digest.update(buffer, 0, count)
-                    }
-                }
-                target.flush()
-            } ?: error("Cannot write pending Downloads entry")
-            require(hex(digest) == file.sha256) { "Source changed while saving" }
-            val storedDigest = MessageDigest.getInstance("SHA-256")
-            resolver.openInputStream(uri)?.use { source ->
-                val buffer = ByteArray(1024 * 1024)
-                while (true) {
-                    val count = source.read(buffer)
-                    if (count < 0) break
-                    if (count > 0) storedDigest.update(buffer, 0, count)
-                }
-            } ?: error("Cannot verify pending Downloads entry")
-            require(hex(storedDigest) == file.sha256) {
-                "Saved file failed SHA-256 verification"
-            }
+            copyAndVerify(context, uri, ready, file.sha256)
             val published = ContentValues().apply {
                 put(MediaStore.MediaColumns.IS_PENDING, 0)
             }
@@ -237,6 +215,74 @@ class PairingClient {
             return actualName ?: file.fileName
         } catch (failure: Exception) {
             if (!publishedSuccessfully) runCatching { resolver.delete(uri, null, null) }
+            throw failure
+        }
+    }
+
+    private fun copyAndVerify(context: Context, uri: Uri, ready: File,
+        expectedHash: String) {
+        val resolver = context.contentResolver
+        val digest = MessageDigest.getInstance("SHA-256")
+        resolver.openOutputStream(uri, "w")?.use { target ->
+            FileInputStream(ready).use { source ->
+                val buffer = ByteArray(1024 * 1024)
+                while (true) {
+                    val count = source.read(buffer)
+                    if (count < 0) break
+                    if (count == 0) continue
+                    target.write(buffer, 0, count)
+                    digest.update(buffer, 0, count)
+                }
+            }
+            target.flush()
+        } ?: error("Cannot write the phone destination")
+        require(hex(digest) == expectedHash) { "Source changed while saving" }
+        verifySavedDocument(context, uri, expectedHash)
+    }
+
+    private fun verifySavedDocument(context: Context, uri: Uri, expectedHash: String) {
+        val resolver = context.contentResolver
+        val storedDigest = MessageDigest.getInstance("SHA-256")
+        resolver.openInputStream(uri)?.use { source ->
+            val buffer = ByteArray(1024 * 1024)
+            while (true) {
+                val count = source.read(buffer)
+                if (count < 0) break
+                if (count > 0) storedDigest.update(buffer, 0, count)
+            }
+        } ?: error("Cannot verify the phone destination")
+        require(hex(storedDigest) == expectedHash) {
+            "Saved file failed SHA-256 verification"
+        }
+    }
+
+    private fun publishDesktopFileToFolder(context: Context, tree: Uri,
+        file: DesktopFile, ready: File): String {
+        val resolver = context.contentResolver
+        val parent = DocumentsContract.buildDocumentUriUsingTree(tree,
+            DocumentsContract.getTreeDocumentId(tree))
+        val extension = file.fileName.substringAfterLast('.', "").lowercase()
+        val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension)
+            ?: "application/octet-stream"
+        val temporary = DocumentsContract.createDocument(resolver, parent, mime,
+            ".linkdeck-${file.id}.partial")
+            ?: error("The selected folder cannot create a temporary file")
+        var current = temporary
+        try {
+            copyAndVerify(context, temporary, ready, file.sha256)
+            val finalName = SafePhoneFileName.forTransfer(file.fileName, file.id)
+            val published = DocumentsContract.renameDocument(resolver, temporary,
+                finalName) ?: error("The selected folder cannot safely finish the file")
+            current = published
+            verifySavedDocument(context, published, file.sha256)
+            return runCatching {
+                resolver.query(published, arrayOf(OpenableColumns.DISPLAY_NAME),
+                    null, null, null)?.use {
+                    if (it.moveToFirst()) it.getString(0) else null
+                }
+            }.getOrNull() ?: finalName
+        } catch (failure: Exception) {
+            runCatching { DocumentsContract.deleteDocument(resolver, current) }
             throw failure
         }
     }

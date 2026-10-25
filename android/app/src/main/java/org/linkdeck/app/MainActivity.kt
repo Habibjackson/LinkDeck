@@ -28,6 +28,7 @@ import org.linkdeck.app.connection.DesktopConnectionService
 import org.linkdeck.app.pairing.PairingCode
 import org.linkdeck.app.pairing.PairingClient
 import org.linkdeck.app.pairing.SelectedMediaCatalog
+import org.linkdeck.app.pairing.PhoneSaveDestination
 import org.linkdeck.app.pairing.TrustedDesktopStore
 import org.linkdeck.app.notifications.LinkDeckNotificationListener
 import org.linkdeck.app.notifications.NotificationPreferences
@@ -46,6 +47,7 @@ class MainActivity : Activity() {
     private lateinit var forwardingToggle: CheckBox
     private lateinit var transferRows: LinearLayout
     private lateinit var desktopFiles: LinearLayout
+    private lateinit var saveFolderStatus: TextView
     private lateinit var incomingShares: LinearLayout
     private var manualAddress: String? = null
     private val worker = Executors.newFixedThreadPool(2)
@@ -467,6 +469,32 @@ class MainActivity : Activity() {
         column.addView(TextView(this).apply {
             text = "Files from desktop"; textSize = 18f
         })
+        saveFolderStatus = TextView(this).apply {
+            text = phoneSaveFolderLabel()
+        }
+        column.addView(saveFolderStatus)
+        column.addView(TextView(this).apply {
+            text = "Choose a subfolder with the system picker. Android 11 and later do not allow selecting the Downloads root."
+        })
+        column.addView(Button(this).apply {
+            text = "Choose phone save folder"
+            setOnClickListener {
+                startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE),
+                    REQUEST_SAVE_FOLDER)
+            }
+        })
+        column.addView(Button(this).apply {
+            text = "Use default Downloads/LinkDeck folder"
+            setOnClickListener {
+                try {
+                    PhoneSaveDestination(this@MainActivity).useDefault()
+                    saveFolderStatus.text = phoneSaveFolderLabel()
+                    status.text = "Desktop files will save to Downloads/LinkDeck"
+                } catch (failure: Exception) {
+                    status.text = "Could not reset save folder: ${failure.message ?: "storage error"}"
+                }
+            }
+        })
         column.addView(Button(this).apply {
             text = "Check files from desktop"
             setOnClickListener {
@@ -533,6 +561,18 @@ class MainActivity : Activity() {
     @Deprecated("Android Activity result callback is sufficient without an AndroidX dependency")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQUEST_SAVE_FOLDER) {
+            if (resultCode == RESULT_OK && data?.data != null) {
+                try {
+                    PhoneSaveDestination(this).useFolder(data.data!!, data.flags)
+                    saveFolderStatus.text = phoneSaveFolderLabel()
+                    status.text = "Custom phone save folder selected"
+                } catch (failure: Exception) {
+                    status.text = "Could not use folder: ${failure.message ?: "permission error"}"
+                }
+            }
+            return
+        }
         if ((requestCode != REQUEST_DOCUMENTS && requestCode != REQUEST_PHOTOS
                 && requestCode != REQUEST_BROWSE_MEDIA)
             || resultCode != RESULT_OK || data == null)
@@ -677,7 +717,9 @@ class MainActivity : Activity() {
             }
             val save = Button(this).apply {
                 text = if (savedDesktopFileIds().contains(file.id))
-                    "Confirm saved file" else "Save to Downloads/LinkDeck"
+                    "Confirm saved file" else if (PhoneSaveDestination(this@MainActivity)
+                        .hasCustomFolder()) "Save to selected folder"
+                    else "Save to Downloads/LinkDeck"
             }
             desktopFiles.addView(progress)
             desktopFiles.addView(save)
@@ -701,12 +743,12 @@ class MainActivity : Activity() {
                             markDesktopFileSaved(file.id, false)
                             PairingClient().clearVerifiedDownload(this, file.id)
                             runOnUiThread {
-                                progress.text = "$savedName saved in Downloads/LinkDeck"
+                                progress.text = "$savedName saved on phone"
                                 save.visibility = Button.GONE
                             }
                         } catch (failure: Exception) {
                             runOnUiThread {
-                                progress.text = "Saved in Downloads/LinkDeck. Desktop acknowledgement failed: ${failure.message ?: "network error"}"
+                                progress.text = "Saved on phone. Desktop acknowledgement failed: ${failure.message ?: "network error"}"
                                 save.text = "Retry acknowledgement"
                                 save.isEnabled = true
                             }
@@ -854,5 +896,11 @@ class MainActivity : Activity() {
         private const val REQUEST_DOCUMENTS = 2001
         private const val REQUEST_PHOTOS = 2002
         private const val REQUEST_BROWSE_MEDIA = 2003
+        private const val REQUEST_SAVE_FOLDER = 2004
     }
+
+    private fun phoneSaveFolderLabel(): String =
+        if (PhoneSaveDestination(this).hasCustomFolder())
+            "Desktop files save to your selected folder. If Android access expires, choose it again."
+        else "Desktop files save to Downloads/LinkDeck by default."
 }

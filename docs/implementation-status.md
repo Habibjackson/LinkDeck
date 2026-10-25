@@ -26,7 +26,11 @@ Android 16 phone and Ubuntu 26.04 GNOME host have completed these paths:
   resumable download, SHA-256 verification, pending MediaStore publication,
   read-back verification, and acknowledgement. One generated file was saved
   on the phone with matching SHA-256. The phone has a user-triggered cleanup
-  control for incomplete private downloads. The desktop verifies the opened
+  control for incomplete private downloads. The Android client now offers a
+  custom system document folder; it writes a temporary document, verifies its
+  bytes, and renames it to a distinct final name. This custom path has passed
+  compilation and filename tests but still needs a physical provider test.
+  The desktop verifies the opened
   source path and descriptor before streaming a queued file.
 
 Automated Qt tests cover protocol framing, identity, repository state,
@@ -56,8 +60,8 @@ need an installed-package test.
    lock as required on older platform releases. The paired-phone manual
    address fallback also verifies the existing TLS pin before saving a change.
 2. Exercise both transfer directions with large files, interruption, disk
-   pressure, and two concurrent jobs on physical devices. Add destination
-   configuration for received phone files.
+   pressure, and two concurrent jobs on physical devices. Test the custom
+   Android save folder on a provider that supports rename, plus grant loss.
 3. Validate desktop-requested original import, changed or revoked phone grants,
    and preview behavior on a physical phone. Add remote full-resolution preview
    without forcing a permanent import.

@@ -11,8 +11,10 @@ The Android photo picker can send user-selected images and videos into dated
 desktop import folders. A separate document picker retains access to explicitly
 selected phone media and shows bounded previews on the desktop; the user can
 request an original from that catalog. The Photos page shows locally imported
-media. The desktop can also queue a selected file for a phone to download and save in
-`Downloads/LinkDeck`.
+media. The desktop can also queue a selected file for a phone to download and
+save in `Downloads/LinkDeck`. Android can instead use a user-selected folder
+through the system document picker. This path verifies the saved bytes and
+renames a temporary document before reporting success.
 The desktop stores notification history with an adjustable retention period and
 shows privacy-safe native alerts. The desktop also has a tested safe
 incoming-file receiver with resumable partial files and atomic publication.
@@ -28,8 +30,8 @@ desktop address when multicast discovery is blocked.
 Desktop-to-phone text waits in a per-device queue until the phone app fetches
 it and the user taps Copy. Phone-to-desktop text arrives immediately.
 The phone can discard incomplete private downloads without touching verified
-files awaiting acknowledgement. Persistent mobile transfer jobs, configurable
-phone file destinations, remote full-resolution previews, notification actions,
+files awaiting acknowledgement. Persistent mobile transfer jobs, remote
+full-resolution previews, notification actions,
 messaging, and calls are not implemented. The UI hides unsupported controls.
 Cellular call support
 remains gated on a real HFP audio/control test; a connected phone without a
@@ -82,6 +84,9 @@ document picker grants revocable access to selected items for desktop browsing;
 no SMS, call-log, or broad storage permission is requested. A generated image completed
 a physical-device import; the desktop protocol test also covers approval,
 cataloging, and duplicate rejection.
+For custom phone save folders, [Android's Storage Access Framework](https://developer.android.com/training/data-storage/shared/documents-files)
+requires the user's folder selection; Android 11+ does not allow selecting the
+Downloads root. The custom-folder path awaits a physical provider test.
 
 ## Design and validation
 
