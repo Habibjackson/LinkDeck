@@ -59,6 +59,7 @@ QVariantList ServiceClient::notifications() const { return m_notifications; }
 int ServiceClient::notificationRetentionDays() const { return m_notificationRetentionDays; }
 QVariantList ServiceClient::transfers() const { return m_transfers; }
 QString ServiceClient::transferInbox() const { return m_transferInbox; }
+QString ServiceClient::inboxStatus() const { return m_inboxStatus; }
 QVariantList ServiceClient::photos() const { return m_photos; }
 QVariantList ServiceClient::outgoingFiles() const { return m_outgoingFiles; }
 QString ServiceClient::fileStatus() const { return m_fileStatus; }
@@ -79,6 +80,7 @@ void ServiceClient::setOffline()
     m_notifications.clear();
     m_transfers.clear();
     m_transferInbox.clear();
+    m_inboxStatus.clear();
     m_photos.clear();
     m_outgoingFiles.clear();
     m_fileStatus.clear();
@@ -309,6 +311,40 @@ void ServiceClient::fetchTransfers()
                 emit transfersChanged();
             }
         });
+}
+
+void ServiceClient::chooseTransferInbox()
+{
+    if (!m_available)
+        return;
+    const QString selected = QFileDialog::getExistingDirectory(nullptr,
+        QStringLiteral("Choose incoming file folder"), m_transferInbox);
+    if (!selected.isEmpty())
+        updateTransferInbox(selected);
+}
+
+void ServiceClient::resetTransferInbox()
+{
+    if (m_available)
+        updateTransferInbox({});
+}
+
+void ServiceClient::updateTransferInbox(const QString &path)
+{
+    QDBusInterface service(QString::fromLatin1(ServiceName), QString::fromLatin1(ObjectPath),
+        QString::fromLatin1(ServiceName), QDBusConnection::sessionBus());
+    auto *watcher = new QDBusPendingCallWatcher(
+        service.asyncCall(QStringLiteral("SetTransferInbox"), path), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher]() {
+        QDBusPendingReply<bool> reply = *watcher;
+        watcher->deleteLater();
+        m_inboxStatus = reply.isError() || !reply.value()
+            ? QStringLiteral("Could not use that incoming file folder")
+            : QStringLiteral("Incoming file folder updated");
+        emit transfersChanged();
+        if (!reply.isError() && reply.value())
+            fetchTransfers();
+    });
 }
 
 void ServiceClient::approveTransfer(const QString &id)

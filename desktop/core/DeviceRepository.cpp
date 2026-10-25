@@ -617,6 +617,36 @@ int DeviceRepository::notificationRetentionDays() const
     return valid && (days == 0 || days == 7 || days == 30) ? days : 7;
 }
 
+QString DeviceRepository::transferInboxOverride() const
+{
+    if (!m_database.isOpen())
+        return {};
+    QSqlQuery query(m_database);
+    query.prepare(QStringLiteral("SELECT value FROM settings WHERE key = 'transfer_inbox'"));
+    if (!query.exec() || !query.next())
+        return {};
+    return query.value(0).toString();
+}
+
+bool DeviceRepository::setTransferInboxOverride(const QString &path)
+{
+    if (!m_database.isOpen())
+        return false;
+    QSqlQuery query(m_database);
+    if (path.isEmpty()) {
+        query.prepare(QStringLiteral("DELETE FROM settings WHERE key = 'transfer_inbox'"));
+    } else {
+        query.prepare(QStringLiteral("INSERT INTO settings(key, value) "
+            "VALUES ('transfer_inbox', ?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value"));
+        query.addBindValue(path);
+    }
+    if (query.exec())
+        return true;
+    m_error = query.lastError().text();
+    return false;
+}
+
 bool DeviceRepository::setNotificationRetentionDays(int days)
 {
     if (!m_database.isOpen() || (days != 0 && days != 7 && days != 30))

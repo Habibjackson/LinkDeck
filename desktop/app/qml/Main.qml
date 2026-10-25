@@ -816,66 +816,112 @@ Window {
                         }
                     }
 
-                    Column {
+                    Flickable {
+                        id: settingsScroll
                         visible: root.page === 7
-                        spacing: Theme.space2
-                        Text {
-                            text: qsTr("Appearance")
-                            color: Theme.text
-                            font.family: Theme.fontFamily
-                            font.pointSize: 17
-                            font.weight: Font.DemiBold
-                        }
-                        NavButton {
-                            label: Theme.dark ? qsTr("Use light theme") : qsTr("Use dark theme")
-                            symbol: "◐"
-                            onClicked: Theme.dark = !Theme.dark
-                        }
-                        Text {
-                            text: qsTr("Notification history")
-                            color: Theme.text
-                            font.family: Theme.fontFamily
-                            font.pointSize: 17
-                            font.weight: Font.DemiBold
-                        }
-                        Text {
-                            text: qsTr("Active notifications remain visible. Removed items are kept for the selected period.")
-                            color: Theme.secondaryText
-                            font.family: Theme.fontFamily
-                            font.pointSize: 10
-                            wrapMode: Text.WordWrap
-                            width: Math.min(parent.width, 560)
-                        }
-                        Row {
-                            spacing: Theme.space1
-                            NavButton {
-                                label: qsTr("Off")
-                                symbol: "0"
-                                current: Service.notificationRetentionDays === 0
-                                onClicked: Service.setNotificationRetentionDays(0)
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        clip: true
+                        contentHeight: settingsColumn.implicitHeight
+                        boundsBehavior: Flickable.StopAtBounds
+                        Column {
+                            id: settingsColumn
+                            width: settingsScroll.width
+                            spacing: Theme.space2
+                            Text {
+                                text: qsTr("Appearance")
+                                color: Theme.text
+                                font.family: Theme.fontFamily
+                                font.pointSize: 17
+                                font.weight: Font.DemiBold
                             }
                             NavButton {
-                                label: qsTr("7 days")
-                                symbol: "7"
-                                current: Service.notificationRetentionDays === 7
-                                onClicked: Service.setNotificationRetentionDays(7)
+                                label: Theme.dark ? qsTr("Use light theme") : qsTr("Use dark theme")
+                                symbol: "◐"
+                                onClicked: Theme.dark = !Theme.dark
                             }
-                            NavButton {
-                                label: qsTr("30 days")
-                                symbol: "30"
-                                current: Service.notificationRetentionDays === 30
-                                onClicked: Service.setNotificationRetentionDays(30)
+                            Text {
+                                text: qsTr("Notification history")
+                                color: Theme.text
+                                font.family: Theme.fontFamily
+                                font.pointSize: 17
+                                font.weight: Font.DemiBold
                             }
-                        }
-                        Text {
-                            text: qsTr("Desktop popups hide notification content by default.")
-                            color: Theme.secondaryText
-                            font.family: Theme.fontFamily
-                            font.pointSize: 11
+                            Text {
+                                text: qsTr("Active notifications remain visible. Removed items are kept for the selected period.")
+                                color: Theme.secondaryText
+                                font.family: Theme.fontFamily
+                                font.pointSize: 10
+                                wrapMode: Text.WordWrap
+                                width: Math.min(parent.width, 560)
+                            }
+                            Row {
+                                spacing: Theme.space1
+                                NavButton {
+                                    label: qsTr("Off")
+                                    symbol: "0"
+                                    current: Service.notificationRetentionDays === 0
+                                    onClicked: Service.setNotificationRetentionDays(0)
+                                }
+                                NavButton {
+                                    label: qsTr("7 days")
+                                    symbol: "7"
+                                    current: Service.notificationRetentionDays === 7
+                                    onClicked: Service.setNotificationRetentionDays(7)
+                                }
+                                NavButton {
+                                    label: qsTr("30 days")
+                                    symbol: "30"
+                                    current: Service.notificationRetentionDays === 30
+                                    onClicked: Service.setNotificationRetentionDays(30)
+                                }
+                            }
+                            Text {
+                                text: qsTr("Desktop popups hide notification content by default.")
+                                color: Theme.secondaryText
+                                font.family: Theme.fontFamily
+                                font.pointSize: 11
+                            }
+                            Text {
+                                text: qsTr("Incoming file folder")
+                                color: Theme.text
+                                font.family: Theme.fontFamily
+                                font.pointSize: 17
+                                font.weight: Font.DemiBold
+                            }
+                            Text {
+                                width: Math.min(parent.width, 560)
+                                text: Service.transferInbox
+                                textFormat: Text.PlainText
+                                wrapMode: Text.WrapAnywhere
+                                color: Theme.secondaryText
+                                font.pointSize: 10
+                            }
+                            Row {
+                                spacing: Theme.space1
+                                NavButton {
+                                    label: qsTr("Choose folder")
+                                    symbol: "…"
+                                    onClicked: Service.chooseTransferInbox()
+                                }
+                                NavButton {
+                                    label: qsTr("Use default")
+                                    symbol: "↺"
+                                    onClicked: Service.resetTransferInbox()
+                                }
+                            }
+                            Text {
+                                visible: Service.inboxStatus !== ""
+                                width: Math.min(parent.width, 560)
+                                text: Service.inboxStatus
+                                textFormat: Text.PlainText
+                                color: Theme.secondaryText
+                                wrapMode: Text.WordWrap
+                            }
                         }
                     }
 
-                    Item { Layout.fillHeight: true }
+                    Item { Layout.fillHeight: root.page !== 7 }
                 }
             }
 

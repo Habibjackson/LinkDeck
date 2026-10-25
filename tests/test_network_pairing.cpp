@@ -239,7 +239,12 @@ void NetworkPairingTest::pairsOnlyAfterDesktopApprovalAndRevokes()
     QCOMPARE(repository.devices().size(), 1);
     QTemporaryDir inbox;
     QVERIFY(inbox.isValid());
+    QVERIFY(QFile::setPermissions(inbox.path(),
+        QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner
+        | QFileDevice::ReadGroup | QFileDevice::ExeGroup));
+    const QFileDevice::Permissions originalPermissions = QFile::permissions(inbox.path());
     QVERIFY(server.approveTransfer(transferId, inbox.path()));
+    QCOMPARE(QFile::permissions(inbox.path()), originalPermissions);
     QTRY_VERIFY_WITH_TIMEOUT(client.bytesAvailable() > 0, 3000);
     received.clear();
     QVERIFY(decoder.feed(client.readAll(), &received, &error));

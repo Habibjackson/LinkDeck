@@ -8,6 +8,8 @@ Android 16 phone and Ubuntu 26.04 GNOME host have completed these paths:
 - User-initiated text sharing both directions and selected Android
   notification forwarding with removal reconciliation.
 - Approved Android-to-Linux file transfer with SHA-256 and conflict-safe names.
+  The desktop inbox can be changed or reset in Settings; using an existing
+  folder preserves its permissions.
 - A selected photo import through Android's system picker into a dated desktop
   folder, with an indexed local gallery and duplicate-hash rejection.
 - Desktop-to-Android file delivery through a device-scoped queue, private

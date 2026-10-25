@@ -278,12 +278,16 @@ bool NetworkServer::approveTransfer(const QString &transferId,
                 QStringLiteral("This photo was already imported"));
         }
     }
+    const bool directoryExisted = QFileInfo(destinationDirectory).exists();
     if (!QDir().mkpath(destinationDirectory)) {
         return failApproval(QStringLiteral("RETRY_LATER"),
             QStringLiteral("Cannot create the destination folder"));
     }
-    QFile::setPermissions(destinationDirectory,
-        QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+    if (!directoryExisted && !QFile::setPermissions(destinationDirectory,
+            QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner)) {
+        return failApproval(QStringLiteral("RETRY_LATER"),
+            QStringLiteral("Cannot secure the destination folder"));
+    }
     const auto receiver = QSharedPointer<SafeFileReceiver>::create();
     if (!receiver->accept(session.transferOffer, destinationDirectory)) {
         return failApproval(QStringLiteral("RETRY_LATER"),

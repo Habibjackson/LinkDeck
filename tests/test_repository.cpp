@@ -19,6 +19,7 @@ private slots:
     void outgoingSharesAreDeviceScoped();
     void importedMediaDeduplicatesExistingBytes();
     void outgoingFilesAreDeviceScoped();
+    void transferInboxSettingPersistsAndResets();
 };
 
 void RepositoryTest::addsAndRevokesDevice()
@@ -190,6 +191,28 @@ void RepositoryTest::outgoingFilesAreDeviceScoped()
     QVERIFY(repository.revokeDevice(QStringLiteral("a")));
     QVERIFY(repository.outgoingFiles(QStringLiteral("a")).isEmpty());
     QVERIFY(repository.transfers().isEmpty());
+}
+
+void RepositoryTest::transferInboxSettingPersistsAndResets()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString database = directory.filePath(QStringLiteral("linkdeck.sqlite"));
+    const QString inbox = directory.filePath(QStringLiteral("received"));
+    {
+        DeviceRepository repository(database);
+        QVERIFY2(repository.isOpen(), qPrintable(repository.error()));
+        QVERIFY(repository.transferInboxOverride().isEmpty());
+        QVERIFY(repository.setTransferInboxOverride(inbox));
+        QCOMPARE(repository.transferInboxOverride(), inbox);
+    }
+    {
+        DeviceRepository repository(database);
+        QVERIFY2(repository.isOpen(), qPrintable(repository.error()));
+        QCOMPARE(repository.transferInboxOverride(), inbox);
+        QVERIFY(repository.setTransferInboxOverride({}));
+        QVERIFY(repository.transferInboxOverride().isEmpty());
+    }
 }
 
 QTEST_MAIN(RepositoryTest)

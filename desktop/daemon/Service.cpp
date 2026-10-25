@@ -285,10 +285,31 @@ QVariantList Service::Transfers() const
 
 QString Service::TransferInbox() const
 {
+    const QString configured = m_repository->transferInboxOverride();
+    if (!configured.isEmpty())
+        return configured;
     QString downloads = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
     if (downloads.isEmpty())
         downloads = QDir::homePath() + QStringLiteral("/Downloads");
     return QDir(downloads).filePath(QStringLiteral("LinkDeck"));
+}
+
+bool Service::SetTransferInbox(const QString &path)
+{
+    QString canonical;
+    if (!path.isEmpty()) {
+        const QFileInfo info(path);
+        if (path.size() > 2048 || !info.isAbsolute() || !info.isDir()
+            || !info.isReadable() || !info.isWritable() || info.isSymLink())
+            return false;
+        canonical = info.canonicalFilePath();
+        if (canonical.isEmpty() || canonical.size() > 2048)
+            return false;
+    }
+    if (!m_repository->setTransferInboxOverride(canonical))
+        return false;
+    emit TransfersChanged();
+    return true;
 }
 
 bool Service::ApproveTransfer(const QString &transferId)

@@ -14,6 +14,7 @@ desktop can also queue a selected file for a phone to download and save in
 The desktop stores notification history with an adjustable retention period and
 shows privacy-safe native alerts. The desktop also has a tested safe
 incoming-file receiver with resumable partial files and atomic publication.
+The Linux Settings screen can choose or reset the incoming-file folder.
 
 The application is **in development**. Background reconnect works on the
 tested phone and LAN. Android now retries DNS-SD discovery when a saved
@@ -24,10 +25,9 @@ Desktop-to-phone text waits in a per-device queue until the phone app fetches
 it and the user taps Copy. Phone-to-desktop text arrives immediately.
 The phone can discard incomplete private downloads without touching verified
 files awaiting acknowledgement. Persistent mobile transfer jobs, configurable
-phone file destinations, remote
-phone-photo browsing,
-notification actions, messaging, and calls are not implemented. The UI hides
-unsupported controls. Cellular call support
+phone file destinations, remote phone-photo browsing, notification actions,
+messaging, and calls are not implemented. The UI hides unsupported controls.
+Cellular call support
 remains gated on a real HFP audio/control test; a connected phone without a
 test call does not pass that gate. iOS requires a Mac and physical iPhone.
 

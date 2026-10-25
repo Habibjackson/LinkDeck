@@ -34,6 +34,7 @@ public slots:
     bool SetNotificationRetentionDays(int days);
     QVariantList Transfers() const;
     QString TransferInbox() const;
+    bool SetTransferInbox(const QString &path);
     bool ApproveTransfer(const QString &transferId);
     void RejectTransfer(const QString &transferId);
     bool ClearTransferHistory();

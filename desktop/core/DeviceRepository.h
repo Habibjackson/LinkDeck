@@ -125,6 +125,8 @@ public:
         const QString &errorCode = {});
     QList<TransferRecord> transfers(int limit = 50) const;
     bool clearTransferHistory();
+    QString transferInboxOverride() const;
+    bool setTransferInboxOverride(const QString &path);
     bool hasImportedHash(const QString &sha256) const;
     bool recordImport(const ImportedMedia &media);
     QList<ImportedMedia> imports(int limit = 100) const;

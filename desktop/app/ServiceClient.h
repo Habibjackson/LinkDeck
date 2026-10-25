@@ -29,6 +29,7 @@ class ServiceClient final : public QObject {
         NOTIFY notificationRetentionChanged)
     Q_PROPERTY(QVariantList transfers READ transfers NOTIFY transfersChanged)
     Q_PROPERTY(QString transferInbox READ transferInbox NOTIFY transfersChanged)
+    Q_PROPERTY(QString inboxStatus READ inboxStatus NOTIFY transfersChanged)
     Q_PROPERTY(QVariantList photos READ photos NOTIFY photosChanged)
     Q_PROPERTY(QVariantList outgoingFiles READ outgoingFiles NOTIFY outgoingFilesChanged)
     Q_PROPERTY(QString fileStatus READ fileStatus NOTIFY outgoingFilesChanged)
@@ -50,6 +51,7 @@ public:
     int notificationRetentionDays() const;
     QVariantList transfers() const;
     QString transferInbox() const;
+    QString inboxStatus() const;
     QVariantList photos() const;
     QVariantList outgoingFiles() const;
     QString fileStatus() const;
@@ -69,6 +71,8 @@ public:
     Q_INVOKABLE void approveTransfer(const QString &id);
     Q_INVOKABLE void rejectTransfer(const QString &id);
     Q_INVOKABLE void clearTransferHistory();
+    Q_INVOKABLE void chooseTransferInbox();
+    Q_INVOKABLE void resetTransferInbox();
     Q_INVOKABLE void chooseFile(const QString &deviceId);
     Q_INVOKABLE void cancelOutgoingFile(const QString &deviceId, const QString &fileId);
     Q_INVOKABLE void quitAll();
@@ -94,6 +98,7 @@ private:
     void fetchNotifications();
     void fetchNotificationRetention();
     void fetchTransfers();
+    void updateTransferInbox(const QString &path);
     void fetchPhotos();
     void fetchOutgoingFiles();
 
@@ -115,6 +120,7 @@ private:
     int m_notificationRetentionDays = 7;
     QVariantList m_transfers;
     QString m_transferInbox;
+    QString m_inboxStatus;
     QVariantList m_photos;
     QVariantList m_outgoingFiles;
     QString m_fileStatus;
