@@ -13,7 +13,7 @@ selected phone media and shows bounded previews on the desktop; the user can
 request an original from that catalog. The Photos page shows locally imported
 media. A selected image can also be viewed on demand from a temporary,
 size-limited original that expires without entering the import library; this
-new path has a loopback test and still needs a physical phone test. The desktop
+path passed a loopback test and a 139-byte physical phone transfer. The desktop
 can also queue a selected file for a phone to download and
 save in `Downloads/LinkDeck`. Android can instead use a user-selected folder
 through the system document picker. This path verifies the saved bytes and

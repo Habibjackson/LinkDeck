@@ -14,29 +14,18 @@ Android 16 phone and Ubuntu 26.04 GNOME host have completed these paths:
   folder, with an indexed local gallery and duplicate-hash rejection.
 - A permission-scoped desktop browsing catalog for explicitly selected phone
   media, with bounded JPEG thumbnails and paged local display. Originals remain
-  on the phone until separately imported. The desktop can now queue a selected
-  original for the phone to send through the checked photo transfer path; this
-  request path has passed loopback TLS tests and awaits physical validation.
-  One physical picker selection reached
-  the desktop catalog; the preview was not opened because the returned Android
-  file name differed from the generated fixture. After the phone clear action,
-  the desktop catalog had zero rows and the phone's saved selection list and
-  pending-clear flag were empty; the paired phone remained online. The Android
-  screen now separates browsing results from immediate imports and removes
-  stale browsing messages when a new selection starts or access is cleared.
-  Selection of the exact 79-byte fixture for desktop-requested import is still
-  awaiting a live phone test. That fixture's hash is already in the import
-  index, so a separate 139-byte PNG fixture was placed on the phone for the
-  next requested-original test. The latest phone reply reported that this new
-  image was available for browsing, but both the saved phone selection count
-  and desktop catalog were still zero when checked, so no successful live
-  requested-original result is claimed.
+  on the phone until separately imported. The user selected the 139-byte
+  `linkdeck-browse-original-test.png` fixture in Android; the phone's saved
+  selection count and desktop catalog both showed one matching item. A
+  desktop-requested original import completed into `Pictures/LinkDeck/2026/10`
+  and matched the phone SHA-256. The Android screen now separates browsing
+  results from immediate imports and shows the current saved-selection count.
 - The desktop can now request a selected image's original into a private,
   expiring preview cache without adding it to imports or transfer history.
-  A TLS loopback test covers request binding, streaming, verification,
-  temporary-file cleanup, and rejection of a mismatched asset. The updated
-  Android client compiles and its JVM tests pass; physical preview validation
-  is pending a catalog selection that is visible on both devices.
+  The same physical fixture arrived through a separate preview request with
+  matching SHA-256, `0700` cache directory and `0600` file permissions; the
+  permanent imported-photo count stayed at two. A TLS loopback test also
+  covers request binding, verification, cleanup, and mismatched-asset rejection.
 - Desktop-to-Android file delivery through a device-scoped queue, private
   resumable download, SHA-256 verification, pending MediaStore publication,
   read-back verification, and acknowledgement. One generated file was saved
@@ -83,8 +72,8 @@ need an installed-package test.
 2. Exercise both transfer directions with large files, interruption, disk
    pressure, and two concurrent jobs on physical devices. Test the custom
    Android save folder on a provider that supports rename, plus grant loss.
-3. Validate desktop-requested original import, changed or revoked phone grants,
-   and temporary original-preview behavior on a physical phone.
+3. Validate changed or revoked phone grants, large or unsupported image
+   previews, cache expiry, and desktop preview rendering on physical hardware.
 4. Validate the new DEB on a clean GNOME/KDE installation, upgrade
    migrations, tray behavior,
    accessibility, security fault tests, and the final dependency license

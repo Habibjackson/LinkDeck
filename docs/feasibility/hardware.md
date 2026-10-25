@@ -107,6 +107,28 @@ and a duplicate imported hash is declined. Browsing explicitly selected phone
 media is implemented and covered by a loopback protocol test; broad library
 browsing, large-batch import, and original metadata retention remain future work.
 
+## Selected-media browsing and desktop-requested original
+
+The earlier 79-byte PNG was already in the desktop import index, so it was not
+used to validate a new requested import. A distinct 139-byte PNG named
+`linkdeck-browse-original-test.png` was placed in the phone's Pictures folder.
+After the user selected it with Android's browsing document picker, the phone
+had one saved selection and the desktop catalog had one matching row with the
+expected filename and size. The desktop queued that exact device and asset ID;
+the phone service sent the original over authenticated TLS. The request reached
+`completed`, and the saved file in `Pictures/LinkDeck/2026/10` matched the phone
+source SHA-256:
+`fc5bdb2b3bbf8220e8c8af9be0669076c37f362fa316aa1bab29aca1decde529`.
+
+The desktop then requested a temporary original preview of the same selected
+asset. The preview reached `completed` in a private `/tmp/linkdeckd-*` directory
+with `0700` directory and `0600` file permissions. Its 139 bytes had the same
+SHA-256. The permanent photo count remained two before and after the preview;
+no preview transfer-history row was added. Large images, preview cache expiry,
+actual Qt window rendering, and permission loss during transfer still need
+physical tests. The loopback test separately covers mismatched asset rejection
+and cleanup on catalog clear.
+
 ## App-update reconnection
 
 With auto-connect enabled, the updated Android client received
