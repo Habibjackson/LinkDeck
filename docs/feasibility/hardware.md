@@ -65,10 +65,34 @@ notifications. A harmless `com.android.shell` test notification appeared in the
 desktop `Notifications` API with source package, app label, title, available
 body, and post time. The phone's active-snapshot path also sent another
 user-selected app notification. Its private content is intentionally omitted
-from this test record. Android callback latency, notification removal on phone,
-OEM process termination, and cross-app redaction variation still need physical
-tests. Notifications are stored locally; desktop popups show only a generic
-alert by default.
+from this test record. Android callback latency, OEM process termination,
+and cross-app redaction variation still need physical
+tests. A further Shell alert snooze triggered an Android removal callback and
+set the Linux record's `removedAt` field. The temporary Shell forwarding filter
+was then disabled. Notifications are stored locally; desktop popups show only a
+generic alert by default.
+
+## Approved file transfer
+
+The user selected a generated 37-byte Downloads file through Android's system
+document picker. The daemon held the offer in `awaiting_approval` until that
+exact transfer ID was approved. Android then sent the file over an additional
+authenticated TLS socket, reported it saved, and the desktop inbox copy's
+SHA-256 matched the source (`55a3aa545159b518f3650d3c67e49d694b84d8131f91b305504b422a1ee44e16`).
+The C++ integration test covers approval, raw streaming, final verification,
+and atomic publication. A 5 GiB physical transfer, interrupted resume, two
+simultaneous phone jobs, and Linux-to-Android sending remain unverified or
+unimplemented.
+
+## Desktop-to-phone text sharing
+
+The desktop queued a harmless text sample for the paired Samsung device ID.
+The updated Android client fetched it over a fresh pinned TLS session and
+displayed a Copy action. The item remained in the desktop queue while merely
+displayed, then disappeared after the phone's Copy action sent an authenticated
+acknowledgement. A two-device repository test verifies that another device
+cannot list or acknowledge the queued item. The phone currently fetches on an
+explicit button tap, and an unacknowledged item remains in the local queue.
 
 ## HFP gate
 

@@ -24,6 +24,14 @@ struct SharedItem {
     QString receivedAt;
 };
 
+struct OutgoingShare {
+    QString id;
+    QString deviceId;
+    QString kind;
+    QString text;
+    QString createdAt;
+};
+
 struct PhoneNotification {
     QString deviceId;
     QString sourceKey;
@@ -36,6 +44,22 @@ struct PhoneNotification {
 };
 
 enum class NotificationWriteResult { Error, Unchanged, Changed };
+
+struct TransferRecord {
+    QString id;
+    QString deviceId;
+    QString fileName;
+    qint64 size = 0;
+    QString sha256;
+    qint64 confirmedBytes = 0;
+    QString state;
+    QString destination;
+    QString errorCode;
+    QString startedAt;
+    QString endedAt;
+};
+
+enum class TransferOfferResult { Error, Accepted, AlreadyCompleted, Conflict };
 
 class DeviceRepository final {
 public:
@@ -54,6 +78,11 @@ public:
     bool recordSharedText(const SharedItem &item);
     QList<SharedItem> sharedItems(int limit = 50) const;
     bool clearSharedItems();
+    bool queueOutgoingShare(const OutgoingShare &item);
+    QList<OutgoingShare> outgoingShares(const QString &deviceId,
+        int limit = 2) const;
+    bool acknowledgeOutgoingShare(const QString &deviceId, const QString &id);
+    bool clearOutgoingShares();
     NotificationWriteResult upsertNotification(const PhoneNotification &notification);
     NotificationWriteResult removeNotification(const QString &deviceId,
         const QString &sourceKey);
@@ -64,6 +93,12 @@ public:
     int notificationRetentionDays() const;
     bool setNotificationRetentionDays(int days);
     bool pruneNotificationHistory();
+    TransferOfferResult recordIncomingOffer(const TransferRecord &transfer);
+    bool updateTransfer(const QString &id, qint64 confirmedBytes,
+        const QString &state, const QString &destination = {},
+        const QString &errorCode = {});
+    QList<TransferRecord> transfers(int limit = 50) const;
+    bool clearTransferHistory();
 
 private:
     bool initialize();

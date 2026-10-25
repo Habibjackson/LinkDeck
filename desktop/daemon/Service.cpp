@@ -6,6 +6,10 @@
 #include <QDBusConnection>
 #include <QDBusInterface>
 #include <QTimer>
+#include <QStandardPaths>
+#include <QDir>
+#include <QRegularExpression>
+#include <QUuid>
 
 namespace linkdeck {
 
@@ -17,6 +21,8 @@ Service::Service(DeviceRepository *repository, NetworkServer *network, QObject *
         &Service::PendingPairingChanged);
     connect(m_network, &NetworkServer::sharedItemsChanged, this,
         &Service::SharedItemsChanged);
+    connect(m_network, &NetworkServer::outgoingSharesChanged, this,
+        &Service::OutgoingSharesChanged);
     connect(m_network, &NetworkServer::notificationsChanged, this,
         &Service::NotificationsChanged);
     connect(m_network, &NetworkServer::notificationsChanged, this,
@@ -41,6 +47,8 @@ Service::Service(DeviceRepository *repository, NetworkServer *network, QObject *
                 QStringLiteral("Open LinkDeck to view it"), QStringList{},
                 QVariantMap{}, 5000});
         });
+    connect(m_network, &NetworkServer::transfersChanged, this,
+        &Service::TransfersChanged);
 }
 
 void Service::setNetworkState(bool ready, const QString &detail)
@@ -127,6 +135,58 @@ bool Service::ClearSharedItems()
     return cleared;
 }
 
+QString Service::QueueShare(const QString &deviceId, const QString &text)
+{
+    const QString value = text.trimmed();
+    if (value.isEmpty() || value.toUtf8().size() > 16384)
+        return {};
+    bool trusted = false;
+    for (const Device &device : m_repository->devices()) {
+        if (device.id == deviceId) {
+            trusted = true;
+            break;
+        }
+    }
+    if (!trusted)
+        return {};
+    static const QRegularExpression urlPattern(
+        QStringLiteral("^https?://\\S+$"),
+        QRegularExpression::CaseInsensitiveOption);
+    const QString kind = urlPattern.match(value).hasMatch()
+        ? QStringLiteral("url") : QStringLiteral("text");
+    const QString id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    if (!m_repository->queueOutgoingShare({id, deviceId, kind, value, {}}))
+        return {};
+    emit OutgoingSharesChanged();
+    return id;
+}
+
+QVariantList Service::OutgoingShares() const
+{
+    QVariantList result;
+    for (const Device &device : m_repository->devices()) {
+        for (const OutgoingShare &item : m_repository->outgoingShares(device.id, 20)) {
+            result.append(QVariantMap{
+                {QStringLiteral("id"), item.id},
+                {QStringLiteral("deviceId"), item.deviceId},
+                {QStringLiteral("deviceName"), device.name},
+                {QStringLiteral("kind"), item.kind},
+                {QStringLiteral("text"), item.text},
+                {QStringLiteral("createdAt"), item.createdAt},
+            });
+        }
+    }
+    return result;
+}
+
+bool Service::ClearOutgoingShares()
+{
+    const bool cleared = m_repository->clearOutgoingShares();
+    if (cleared)
+        emit OutgoingSharesChanged();
+    return cleared;
+}
+
 QVariantList Service::Notifications() const
 {
     QVariantList result;
@@ -169,6 +229,71 @@ bool Service::SetNotificationRetentionDays(int days)
     emit NotificationRetentionChanged();
     emit NotificationsChanged();
     return true;
+}
+
+QVariantList Service::Transfers() const
+{
+    QVariantList result;
+    QHash<QString, QVariantMap> live;
+    for (const QVariant &value : m_network->transfers()) {
+        const QVariantMap item = value.toMap();
+        live.insert(item.value(QStringLiteral("id")).toString(), item);
+    }
+    QHash<QString, QString> names;
+    for (const Device &device : m_repository->devices())
+        names.insert(device.id, device.name);
+    for (const TransferRecord &transfer : m_repository->transfers()) {
+        QVariantMap item{
+            {QStringLiteral("id"), transfer.id},
+            {QStringLiteral("deviceId"), transfer.deviceId},
+            {QStringLiteral("fileName"), transfer.fileName},
+            {QStringLiteral("size"), transfer.size},
+            {QStringLiteral("confirmedBytes"), transfer.confirmedBytes},
+            {QStringLiteral("state"), transfer.state},
+            {QStringLiteral("destination"), transfer.destination},
+            {QStringLiteral("errorCode"), transfer.errorCode},
+        };
+        if (live.contains(transfer.id)) {
+            const QVariantMap current = live.take(transfer.id);
+            item.insert(QStringLiteral("state"), current.value(QStringLiteral("state")));
+            item.insert(QStringLiteral("confirmedBytes"),
+                current.value(QStringLiteral("confirmedBytes")));
+        }
+        item.insert(QStringLiteral("deviceName"), names.value(transfer.deviceId));
+        result.append(item);
+    }
+    for (QVariantMap item : live) {
+        item.insert(QStringLiteral("deviceName"),
+            names.value(item.value(QStringLiteral("deviceId")).toString()));
+        result.append(item);
+    }
+    return result;
+}
+
+QString Service::TransferInbox() const
+{
+    QString downloads = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+    if (downloads.isEmpty())
+        downloads = QDir::homePath() + QStringLiteral("/Downloads");
+    return QDir(downloads).filePath(QStringLiteral("LinkDeck"));
+}
+
+bool Service::ApproveTransfer(const QString &transferId)
+{
+    return m_network->approveTransfer(transferId, TransferInbox());
+}
+
+void Service::RejectTransfer(const QString &transferId)
+{
+    m_network->rejectTransfer(transferId);
+}
+
+bool Service::ClearTransferHistory()
+{
+    const bool cleared = m_repository->clearTransferHistory();
+    if (cleared)
+        emit TransfersChanged();
+    return cleared;
 }
 
 bool Service::RevokeDevice(const QString &id)

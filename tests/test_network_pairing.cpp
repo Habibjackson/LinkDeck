@@ -12,6 +12,8 @@
 #include <QSslKey>
 #include <QSslSocket>
 #include <QTest>
+#include <QTemporaryDir>
+#include <QFile>
 #include <QUuid>
 
 #include <memory>
@@ -95,7 +97,8 @@ void NetworkPairingTest::pairsOnlyAfterDesktopApprovalAndRevokes()
     hello.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
     hello.body = {{QStringLiteral("deviceId"), deviceId},
         {QStringLiteral("capabilities"),
-            QJsonArray{QStringLiteral("notifications.forward")}}};
+            QJsonArray{QStringLiteral("notifications.forward"),
+                QStringLiteral("transfer.send"), QStringLiteral("share.receive")}}};
     client.write(protocol::encodeFrame(hello));
     QTRY_VERIFY_WITH_TIMEOUT(client.bytesAvailable() > 0, 3000);
     received.clear();
@@ -126,6 +129,34 @@ void NetworkPairingTest::pairsOnlyAfterDesktopApprovalAndRevokes()
     QVERIFY(decoder.feed(client.readAll(), &received, &error));
     QCOMPARE(received.front().requestId, share.id);
     QCOMPARE(repository.sharedItems().size(), 1);
+
+    const QString outgoingId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    QVERIFY(repository.queueOutgoingShare({outgoingId, deviceId,
+        QStringLiteral("text"), QStringLiteral("From desktop"), {}}));
+    protocol::Envelope listShares;
+    listShares.kind = QStringLiteral("request");
+    listShares.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    listShares.operation = QStringLiteral("share.outgoing.list");
+    client.write(protocol::encodeFrame(listShares));
+    QTRY_VERIFY_WITH_TIMEOUT(client.bytesAvailable() > 0, 3000);
+    received.clear();
+    QVERIFY(decoder.feed(client.readAll(), &received, &error));
+    QCOMPARE(received.front().kind, QStringLiteral("response"));
+    const QJsonArray outgoing = received.front().body.value(QStringLiteral("items")).toArray();
+    QCOMPARE(outgoing.size(), 1);
+    QCOMPARE(outgoing.at(0).toObject().value(QStringLiteral("text")).toString(),
+        QStringLiteral("From desktop"));
+    protocol::Envelope acknowledge;
+    acknowledge.kind = QStringLiteral("request");
+    acknowledge.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    acknowledge.operation = QStringLiteral("share.outgoing.ack");
+    acknowledge.body = {{QStringLiteral("itemId"), outgoingId}};
+    client.write(protocol::encodeFrame(acknowledge));
+    QTRY_VERIFY_WITH_TIMEOUT(client.bytesAvailable() > 0, 3000);
+    received.clear();
+    QVERIFY(decoder.feed(client.readAll(), &received, &error));
+    QCOMPARE(received.front().kind, QStringLiteral("response"));
+    QVERIFY(repository.outgoingShares(deviceId).isEmpty());
 
     protocol::Envelope snapshotBegin;
     snapshotBegin.kind = QStringLiteral("request");
@@ -184,6 +215,79 @@ void NetworkPairingTest::pairsOnlyAfterDesktopApprovalAndRevokes()
     received.clear();
     QVERIFY(decoder.feed(client.readAll(), &received, &error));
     QCOMPARE(repository.sharedItems().size(), 1);
+
+    const QByteArray fileBytes("LinkDeck approved transfer test\n");
+    const QString transferId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    protocol::Envelope offer;
+    offer.kind = QStringLiteral("request");
+    offer.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    offer.operation = QStringLiteral("transfer.offer");
+    offer.body = {{QStringLiteral("transferId"), transferId},
+        {QStringLiteral("fileName"), QStringLiteral("test.txt")},
+        {QStringLiteral("size"), fileBytes.size()},
+        {QStringLiteral("sha256"), QString::fromLatin1(
+            QCryptographicHash::hash(fileBytes, QCryptographicHash::Sha256).toHex())}};
+    client.write(protocol::encodeFrame(offer));
+    QTRY_COMPARE_WITH_TIMEOUT(server.transfers().size(), 1, 3000);
+    QCOMPARE(server.transfers().front().toMap().value(QStringLiteral("state")).toString(),
+        QStringLiteral("awaiting_approval"));
+    QCOMPARE(repository.devices().size(), 1);
+    QTemporaryDir inbox;
+    QVERIFY(inbox.isValid());
+    QVERIFY(server.approveTransfer(transferId, inbox.path()));
+    QTRY_VERIFY_WITH_TIMEOUT(client.bytesAvailable() > 0, 3000);
+    received.clear();
+    QVERIFY(decoder.feed(client.readAll(), &received, &error));
+    QCOMPARE(received.front().kind, QStringLiteral("response"));
+    QCOMPARE(received.front().requestId, offer.id);
+    QCOMPARE(received.front().body.value(QStringLiteral("offset")).toDouble(), 0.0);
+    const qsizetype prefixSize = 10;
+    client.write(fileBytes.first(prefixSize));
+    QTRY_COMPARE_WITH_TIMEOUT(server.transfers().front().toMap()
+        .value(QStringLiteral("confirmedBytes")).toLongLong(), prefixSize, 3000);
+    client.abort();
+    QTRY_COMPARE_WITH_TIMEOUT(server.transfers().size(), 0, 3000);
+    QCOMPARE(repository.transfers().first().state, QStringLiteral("interrupted"));
+
+    QSslSocket resumed;
+    configureClient(resumed, *phone);
+    resumed.connectToHostEncrypted(QStringLiteral("127.0.0.1"), server.port());
+    QTRY_VERIFY_WITH_TIMEOUT(resumed.isEncrypted(), 5000);
+    hello.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    resumed.write(protocol::encodeFrame(hello));
+    QTRY_VERIFY_WITH_TIMEOUT(resumed.bytesAvailable() > 0, 3000);
+    protocol::FrameDecoder resumedDecoder;
+    received.clear();
+    QVERIFY(resumedDecoder.feed(resumed.readAll(), &received, &error));
+    QCOMPARE(received.front().kind, QStringLiteral("hello"));
+    offer.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    resumed.write(protocol::encodeFrame(offer));
+    QTRY_COMPARE_WITH_TIMEOUT(server.transfers().size(), 1, 3000);
+    QVERIFY(server.approveTransfer(transferId, inbox.path()));
+    QTRY_VERIFY_WITH_TIMEOUT(resumed.bytesAvailable() > 0, 3000);
+    received.clear();
+    QVERIFY(resumedDecoder.feed(resumed.readAll(), &received, &error));
+    QCOMPARE(received.front().body.value(QStringLiteral("offset")).toDouble(),
+        double(prefixSize));
+    resumed.write(fileBytes.mid(prefixSize));
+    QTRY_COMPARE_WITH_TIMEOUT(server.transfers().front().toMap()
+        .value(QStringLiteral("confirmedBytes")).toLongLong(), fileBytes.size(), 3000);
+    protocol::Envelope finish;
+    finish.kind = QStringLiteral("request");
+    finish.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    finish.operation = QStringLiteral("transfer.finish");
+    finish.body = {{QStringLiteral("transferId"), transferId}};
+    resumed.write(protocol::encodeFrame(finish));
+    QTRY_VERIFY_WITH_TIMEOUT(resumed.bytesAvailable() > 0, 3000);
+    received.clear();
+    QVERIFY(resumedDecoder.feed(resumed.readAll(), &received, &error));
+    QCOMPARE(received.front().kind, QStringLiteral("response"));
+    QFile saved(inbox.filePath(QStringLiteral("test.txt")));
+    QVERIFY(saved.open(QIODevice::ReadOnly));
+    QCOMPARE(saved.readAll(), fileBytes);
+    QCOMPARE(repository.transfers().size(), 1);
+    QCOMPARE(repository.transfers().first().state, QStringLiteral("completed"));
+    QTRY_VERIFY_WITH_TIMEOUT(resumed.state() == QAbstractSocket::UnconnectedState, 3000);
 
     QVERIFY(repository.revokeDevice(deviceId));
     server.disconnectDevice(deviceId);

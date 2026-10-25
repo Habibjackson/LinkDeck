@@ -11,6 +11,8 @@ private slots:
     void addsAndRevokesDevice();
     void rejectsDuplicateIdentity();
     void notificationSnapshotsAndRemovalAreIdempotent();
+    void transferReceiptsBlockCompletedReplay();
+    void outgoingSharesAreDeviceScoped();
 };
 
 void RepositoryTest::addsAndRevokesDevice()
@@ -71,6 +73,55 @@ void RepositoryTest::notificationSnapshotsAndRemovalAreIdempotent()
     QCOMPARE(repository.notifications().size(), 0);
     QVERIFY(repository.clearNotifications());
     QCOMPARE(repository.notifications().size(), 0);
+}
+
+void RepositoryTest::transferReceiptsBlockCompletedReplay()
+{
+    DeviceRepository repository(QStringLiteral(":memory:"));
+    QVERIFY(repository.isOpen());
+    QVERIFY(repository.addDevice({QStringLiteral("phone"), QStringLiteral("Phone"),
+        QStringLiteral("android"), QStringLiteral("pin"), {}}));
+    const TransferRecord offer{QStringLiteral("transfer-1"), QStringLiteral("phone"),
+        QStringLiteral("picture.jpg"), 42, QString(64, QLatin1Char('a'))};
+    QCOMPARE(repository.recordIncomingOffer(offer), TransferOfferResult::Accepted);
+    QCOMPARE(repository.recordIncomingOffer(offer), TransferOfferResult::Accepted);
+    QVERIFY(repository.updateTransfer(offer.id, 12, QStringLiteral("receiving")));
+    QCOMPARE(repository.transfers().first().confirmedBytes, 12);
+    QVERIFY(repository.updateTransfer(offer.id, 42, QStringLiteral("completed"),
+        QStringLiteral("/tmp/picture.jpg")));
+    QCOMPARE(repository.recordIncomingOffer(offer), TransferOfferResult::AlreadyCompleted);
+    TransferRecord altered = offer;
+    altered.fileName = QStringLiteral("other.jpg");
+    QCOMPARE(repository.recordIncomingOffer(altered), TransferOfferResult::Conflict);
+    QCOMPARE(repository.transfers().size(), 1);
+    QVERIFY(repository.clearTransferHistory());
+    QCOMPARE(repository.transfers().size(), 0);
+}
+
+void RepositoryTest::outgoingSharesAreDeviceScoped()
+{
+    DeviceRepository repository(QStringLiteral(":memory:"));
+    QVERIFY(repository.isOpen());
+    QVERIFY(repository.addDevice({QStringLiteral("a"), QStringLiteral("Phone A"),
+        QStringLiteral("android"), QStringLiteral("pin-a"), {}}));
+    QVERIFY(repository.addDevice({QStringLiteral("b"), QStringLiteral("Phone B"),
+        QStringLiteral("android"), QStringLiteral("pin-b"), {}}));
+    QVERIFY(repository.queueOutgoingShare({QStringLiteral("item-a"),
+        QStringLiteral("a"), QStringLiteral("text"), QStringLiteral("Only A"), {}}));
+    QVERIFY(repository.queueOutgoingShare({QStringLiteral("item-b"),
+        QStringLiteral("b"), QStringLiteral("text"), QStringLiteral("Only B"), {}}));
+    QCOMPARE(repository.outgoingShares(QStringLiteral("a")).first().text,
+        QStringLiteral("Only A"));
+    QCOMPARE(repository.outgoingShares(QStringLiteral("b")).first().text,
+        QStringLiteral("Only B"));
+    QVERIFY(!repository.acknowledgeOutgoingShare(QStringLiteral("b"),
+        QStringLiteral("item-a")));
+    QCOMPARE(repository.outgoingShares(QStringLiteral("a")).size(), 1);
+    QVERIFY(repository.acknowledgeOutgoingShare(QStringLiteral("a"),
+        QStringLiteral("item-a")));
+    QVERIFY(repository.outgoingShares(QStringLiteral("a")).isEmpty());
+    QVERIFY(repository.revokeDevice(QStringLiteral("b")));
+    QVERIFY(repository.outgoingShares(QStringLiteral("b")).isEmpty());
 }
 
 QTEST_MAIN(RepositoryTest)

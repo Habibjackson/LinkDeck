@@ -3,13 +3,16 @@
 #include "DesktopIdentity.h"
 #include "DeviceRepository.h"
 #include "Envelope.h"
+#include "SafeFileReceiver.h"
 
 #include <QDateTime>
 #include <QHash>
 #include <QObject>
 #include <QSet>
+#include <QSharedPointer>
 #include <QSslServer>
 #include <QVariantMap>
+#include <QVariantList>
 
 namespace linkdeck {
 
@@ -28,13 +31,18 @@ public:
     bool approvePairing(const QString &requestId);
     void rejectPairing(const QString &requestId);
     void disconnectDevice(const QString &deviceId);
+    QVariantList transfers() const;
+    bool approveTransfer(const QString &transferId, const QString &destinationDirectory);
+    void rejectTransfer(const QString &transferId);
 
 signals:
     void pendingPairingChanged();
     void devicesChanged();
     void sharedItemsChanged();
+    void outgoingSharesChanged();
     void notificationsChanged();
     void notificationArrived(const QString &app);
+    void transfersChanged();
 
 private:
     struct Session {
@@ -47,6 +55,12 @@ private:
         bool snapshotOpen = false;
         QString snapshotId;
         QSet<QString> snapshotKeys;
+        FileOffer transferOffer;
+        QString transferRequestId;
+        bool transferAwaitingApproval = false;
+        bool transferReceiving = false;
+        QSharedPointer<SafeFileReceiver> receiver;
+        qint64 lastCheckpoint = 0;
     };
 
     static QString suggestedHost();
@@ -61,6 +75,7 @@ private:
     DeviceRepository *m_repository;
     QSslServer m_server;
     QHash<QSslSocket *, Session> m_sessions;
+    QHash<QString, QSslSocket *> m_pendingTransfers;
     QString m_certificateSha256;
     QByteArray m_token;
     QDateTime m_expiresAt;

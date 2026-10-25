@@ -12,6 +12,7 @@ struct FileOffer {
     QString fileName;
     qint64 size = -1;
     QString sha256;
+    QString senderIdentity;
 };
 
 class SafeFileReceiver final {
@@ -29,6 +30,8 @@ public:
     SafeFileReceiver();
     ~SafeFileReceiver();
 
+    static bool validOffer(const FileOffer &offer);
+
     // Call only after the user has approved the incoming offer and destination.
     bool accept(const FileOffer &offer, const QString &destinationDirectory);
     bool append(qint64 offset, const QByteArray &chunk);
@@ -40,7 +43,6 @@ public:
     QString errorDetail() const;
 
 private:
-    static bool validOffer(const FileOffer &offer);
     static QString availableName(const QString &directory, const QString &fileName, int index);
     void fail(Error error, const QString &detail);
 

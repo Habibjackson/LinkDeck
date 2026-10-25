@@ -5,15 +5,19 @@ currently contains a C++20/Qt 6 user daemon, a Qt Quick desktop shell, and a
 Kotlin Android client. It implements QR invitation links, mutual TLS with pinned
 device certificates, explicit desktop approval, trusted-device storage,
 revocation, DNS-SD advertisement/discovery, foreground Android reconnection,
-user-initiated text/link sharing, and selected Android notification forwarding.
+user-initiated text/link sharing in both directions, selected Android notification forwarding,
+and approved Android-to-Linux file sending from the system document picker.
 The desktop stores notification history with an adjustable retention period and
 shows privacy-safe native alerts. The desktop also has a tested safe
-incoming-file receiver, which is not yet connected to a mobile transfer workflow.
+incoming-file receiver with resumable partial files and atomic publication.
 
 The application is **in development**. Background reconnect works on the
 tested phone and LAN, but boot and network-change behavior need further tests.
-File transfer, photos, notification actions, messaging, and calls are not
-implemented. The UI hides unsupported controls. Cellular call support
+Desktop-to-phone text waits in a per-device queue until the phone app fetches
+it and the user taps Copy. Phone-to-desktop text arrives immediately.
+Linux-to-Android transfer, persistent mobile transfer jobs, photos,
+notification actions, messaging, and calls are not implemented. The UI hides
+unsupported controls. Cellular call support
 remains gated on a real HFP audio/control test; a connected phone without a
 test call does not pass that gate. iOS requires a Mac and physical iPhone.
 
@@ -57,7 +61,8 @@ LinkDeck. No SMS, call-log, or broad storage permission is requested.
 architecture and `docs/feasibility/hardware.md` records physical-device tests.
 The physical Samsung SM-M536B completed mutual TLS enrollment and a fresh
 authenticated connection, text sharing, and a selected test notification on
-2026-10-25. It did not perform a cellular call.
+2026-10-25. An approved 37-byte Android-to-Linux file matched the source
+SHA-256. It did not perform a cellular call.
 
 LinkDeck's own source is Apache-2.0. Qt, QtKeychain, and libqrencode are
 dynamically linked; packaging must preserve their license notices and meet

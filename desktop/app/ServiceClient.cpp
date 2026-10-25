@@ -47,8 +47,12 @@ QString ServiceClient::invitation() const { return m_invitation; }
 QVariantMap ServiceClient::pendingPairing() const { return m_pendingPairing; }
 QString ServiceClient::pairingError() const { return m_pairingError; }
 QVariantList ServiceClient::sharedItems() const { return m_sharedItems; }
+QVariantList ServiceClient::outgoingShares() const { return m_outgoingShares; }
+QString ServiceClient::shareStatus() const { return m_shareStatus; }
 QVariantList ServiceClient::notifications() const { return m_notifications; }
 int ServiceClient::notificationRetentionDays() const { return m_notificationRetentionDays; }
+QVariantList ServiceClient::transfers() const { return m_transfers; }
+QString ServiceClient::transferInbox() const { return m_transferInbox; }
 
 void ServiceClient::setOffline()
 {
@@ -61,11 +65,17 @@ void ServiceClient::setOffline()
     m_invitationTimer.stop();
     m_pendingPairing.clear();
     m_sharedItems.clear();
+    m_outgoingShares.clear();
+    m_shareStatus.clear();
     m_notifications.clear();
+    m_transfers.clear();
+    m_transferInbox.clear();
     emit stateChanged();
     emit pairingChanged();
     emit sharedItemsChanged();
+    emit outgoingSharesChanged();
     emit notificationsChanged();
+    emit transfersChanged();
 }
 
 void ServiceClient::refresh()
@@ -74,8 +84,129 @@ void ServiceClient::refresh()
     fetchDevices();
     fetchPendingPairing();
     fetchSharedItems();
+    fetchOutgoingShares();
     fetchNotifications();
     fetchNotificationRetention();
+    fetchTransfers();
+}
+
+void ServiceClient::fetchOutgoingShares()
+{
+    if (!m_available)
+        return;
+    QDBusInterface service(QString::fromLatin1(ServiceName), QString::fromLatin1(ObjectPath),
+        QString::fromLatin1(ServiceName), QDBusConnection::sessionBus());
+    auto *watcher = new QDBusPendingCallWatcher(
+        service.asyncCall(QStringLiteral("OutgoingShares")), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher]() {
+        QDBusPendingReply<QVariantList> reply = *watcher;
+        watcher->deleteLater();
+        if (!reply.isError() && m_outgoingShares != reply.value()) {
+            m_outgoingShares = reply.value();
+            emit outgoingSharesChanged();
+        }
+    });
+}
+
+void ServiceClient::queueShare(const QString &deviceId, const QString &text)
+{
+    if (!m_available || deviceId.isEmpty() || text.trimmed().isEmpty())
+        return;
+    QDBusInterface service(QString::fromLatin1(ServiceName), QString::fromLatin1(ObjectPath),
+        QString::fromLatin1(ServiceName), QDBusConnection::sessionBus());
+    auto *watcher = new QDBusPendingCallWatcher(
+        service.asyncCall(QStringLiteral("QueueShare"), deviceId, text), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher]() {
+        QDBusPendingReply<QString> reply = *watcher;
+        watcher->deleteLater();
+        m_shareStatus = reply.isError() || reply.value().isEmpty()
+            ? QStringLiteral("Could not queue the share")
+            : QStringLiteral("Queued for the phone. Open LinkDeck there to copy it.");
+        emit outgoingSharesChanged();
+        fetchOutgoingShares();
+    });
+}
+
+void ServiceClient::clearOutgoingShares()
+{
+    if (!m_available)
+        return;
+    QDBusInterface service(QString::fromLatin1(ServiceName), QString::fromLatin1(ObjectPath),
+        QString::fromLatin1(ServiceName), QDBusConnection::sessionBus());
+    auto *watcher = new QDBusPendingCallWatcher(
+        service.asyncCall(QStringLiteral("ClearOutgoingShares")), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher]() {
+        watcher->deleteLater();
+        fetchOutgoingShares();
+    });
+}
+
+void ServiceClient::fetchTransfers()
+{
+    if (!m_available)
+        return;
+    QDBusInterface service(QString::fromLatin1(ServiceName), QString::fromLatin1(ObjectPath),
+        QString::fromLatin1(ServiceName), QDBusConnection::sessionBus());
+    auto *transfersWatcher = new QDBusPendingCallWatcher(
+        service.asyncCall(QStringLiteral("Transfers")), this);
+    connect(transfersWatcher, &QDBusPendingCallWatcher::finished, this,
+        [this, transfersWatcher]() {
+            QDBusPendingReply<QVariantList> reply = *transfersWatcher;
+            transfersWatcher->deleteLater();
+            if (!reply.isError() && m_transfers != reply.value()) {
+                m_transfers = reply.value();
+                emit transfersChanged();
+            }
+        });
+    auto *inboxWatcher = new QDBusPendingCallWatcher(
+        service.asyncCall(QStringLiteral("TransferInbox")), this);
+    connect(inboxWatcher, &QDBusPendingCallWatcher::finished, this,
+        [this, inboxWatcher]() {
+            QDBusPendingReply<QString> reply = *inboxWatcher;
+            inboxWatcher->deleteLater();
+            if (!reply.isError() && m_transferInbox != reply.value()) {
+                m_transferInbox = reply.value();
+                emit transfersChanged();
+            }
+        });
+}
+
+void ServiceClient::approveTransfer(const QString &id)
+{
+    if (!m_available || id.isEmpty())
+        return;
+    QDBusInterface service(QString::fromLatin1(ServiceName), QString::fromLatin1(ObjectPath),
+        QString::fromLatin1(ServiceName), QDBusConnection::sessionBus());
+    auto *watcher = new QDBusPendingCallWatcher(
+        service.asyncCall(QStringLiteral("ApproveTransfer"), id), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher]() {
+        watcher->deleteLater();
+        fetchTransfers();
+    });
+}
+
+void ServiceClient::rejectTransfer(const QString &id)
+{
+    if (!m_available || id.isEmpty())
+        return;
+    QDBusInterface service(QString::fromLatin1(ServiceName), QString::fromLatin1(ObjectPath),
+        QString::fromLatin1(ServiceName), QDBusConnection::sessionBus());
+    service.asyncCall(QStringLiteral("RejectTransfer"), id);
+    fetchTransfers();
+}
+
+void ServiceClient::clearTransferHistory()
+{
+    if (!m_available)
+        return;
+    QDBusInterface service(QString::fromLatin1(ServiceName), QString::fromLatin1(ObjectPath),
+        QString::fromLatin1(ServiceName), QDBusConnection::sessionBus());
+    auto *watcher = new QDBusPendingCallWatcher(
+        service.asyncCall(QStringLiteral("ClearTransferHistory")), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher]() {
+        watcher->deleteLater();
+        fetchTransfers();
+    });
 }
 
 void ServiceClient::fetchNotificationRetention()

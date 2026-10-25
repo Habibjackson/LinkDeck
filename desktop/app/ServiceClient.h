@@ -22,9 +22,13 @@ class ServiceClient final : public QObject {
     Q_PROPERTY(QVariantMap pendingPairing READ pendingPairing NOTIFY pairingChanged)
     Q_PROPERTY(QString pairingError READ pairingError NOTIFY pairingChanged)
     Q_PROPERTY(QVariantList sharedItems READ sharedItems NOTIFY sharedItemsChanged)
+    Q_PROPERTY(QVariantList outgoingShares READ outgoingShares NOTIFY outgoingSharesChanged)
+    Q_PROPERTY(QString shareStatus READ shareStatus NOTIFY outgoingSharesChanged)
     Q_PROPERTY(QVariantList notifications READ notifications NOTIFY notificationsChanged)
     Q_PROPERTY(int notificationRetentionDays READ notificationRetentionDays
         NOTIFY notificationRetentionChanged)
+    Q_PROPERTY(QVariantList transfers READ transfers NOTIFY transfersChanged)
+    Q_PROPERTY(QString transferInbox READ transferInbox NOTIFY transfersChanged)
 
 public:
     explicit ServiceClient(QObject *parent = nullptr);
@@ -37,8 +41,12 @@ public:
     QVariantMap pendingPairing() const;
     QString pairingError() const;
     QVariantList sharedItems() const;
+    QVariantList outgoingShares() const;
+    QString shareStatus() const;
     QVariantList notifications() const;
     int notificationRetentionDays() const;
+    QVariantList transfers() const;
+    QString transferInbox() const;
 
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void revokeDevice(const QString &id);
@@ -48,16 +56,23 @@ public:
     Q_INVOKABLE void clearInvitation();
     Q_INVOKABLE void clearSharedItems();
     Q_INVOKABLE void copyText(const QString &text);
+    Q_INVOKABLE void queueShare(const QString &deviceId, const QString &text);
+    Q_INVOKABLE void clearOutgoingShares();
     Q_INVOKABLE void clearNotifications();
     Q_INVOKABLE void setNotificationRetentionDays(int days);
+    Q_INVOKABLE void approveTransfer(const QString &id);
+    Q_INVOKABLE void rejectTransfer(const QString &id);
+    Q_INVOKABLE void clearTransferHistory();
     Q_INVOKABLE void quitAll();
 
 signals:
     void stateChanged();
     void pairingChanged();
     void sharedItemsChanged();
+    void outgoingSharesChanged();
     void notificationsChanged();
     void notificationRetentionChanged();
+    void transfersChanged();
 
 private:
     void setOffline();
@@ -65,8 +80,10 @@ private:
     void fetchDevices();
     void fetchPendingPairing();
     void fetchSharedItems();
+    void fetchOutgoingShares();
     void fetchNotifications();
     void fetchNotificationRetention();
+    void fetchTransfers();
 
     DeviceListModel m_devices;
     QDBusServiceWatcher m_watcher;
@@ -80,8 +97,12 @@ private:
     QVariantMap m_pendingPairing;
     QString m_pairingError;
     QVariantList m_sharedItems;
+    QVariantList m_outgoingShares;
+    QString m_shareStatus;
     QVariantList m_notifications;
     int m_notificationRetentionDays = 7;
+    QVariantList m_transfers;
+    QString m_transferInbox;
 };
 
 } // namespace linkdeck

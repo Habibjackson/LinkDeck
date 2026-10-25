@@ -128,6 +128,10 @@ bool DeviceRepository::initialize()
         "kind TEXT NOT NULL, body TEXT NOT NULL, received_at TEXT NOT NULL, "
         "PRIMARY KEY(device_id, id))")))
         return false;
+    if (!execute(QStringLiteral("CREATE TABLE IF NOT EXISTS outgoing_shares ("
+        "id TEXT PRIMARY KEY, device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE, "
+        "kind TEXT NOT NULL, body TEXT NOT NULL, created_at TEXT NOT NULL)")))
+        return false;
     return execute(QStringLiteral("CREATE TABLE IF NOT EXISTS settings ("
         "key TEXT PRIMARY KEY, value TEXT NOT NULL)"));
 }
@@ -262,6 +266,74 @@ QList<SharedItem> DeviceRepository::sharedItems(int limit) const
 bool DeviceRepository::clearSharedItems()
 {
     return execute(QStringLiteral("DELETE FROM shared_items"));
+}
+
+bool DeviceRepository::queueOutgoingShare(const OutgoingShare &item)
+{
+    if (!m_database.isOpen() || item.id.isEmpty() || item.deviceId.isEmpty()
+        || (item.kind != QLatin1String("text") && item.kind != QLatin1String("url"))
+        || item.text.isEmpty() || item.text.toUtf8().size() > 16384)
+        return false;
+    QSqlQuery count(m_database);
+    count.prepare(QStringLiteral("SELECT COUNT(*) FROM outgoing_shares WHERE device_id = ?"));
+    count.addBindValue(item.deviceId);
+    if (!count.exec() || !count.next() || count.value(0).toInt() >= 100)
+        return false;
+    QSqlQuery query(m_database);
+    query.prepare(QStringLiteral("INSERT INTO outgoing_shares(id, device_id, kind, body, "
+        "created_at) VALUES (?, ?, ?, ?, "
+        "strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))"));
+    query.addBindValue(item.id);
+    query.addBindValue(item.deviceId);
+    query.addBindValue(item.kind);
+    query.addBindValue(item.text);
+    if (query.exec())
+        return true;
+    m_error = query.lastError().text();
+    return false;
+}
+
+QList<OutgoingShare> DeviceRepository::outgoingShares(const QString &deviceId,
+    int limit) const
+{
+    QList<OutgoingShare> result;
+    if (!m_database.isOpen() || deviceId.isEmpty() || limit < 1 || limit > 20)
+        return result;
+    QSqlQuery query(m_database);
+    query.prepare(QStringLiteral("SELECT id, device_id, kind, body, created_at "
+        "FROM outgoing_shares WHERE device_id = ? ORDER BY created_at LIMIT ?"));
+    query.addBindValue(deviceId);
+    query.addBindValue(limit);
+    if (!query.exec())
+        return result;
+    while (query.next()) {
+        result.append({query.value(0).toString(), query.value(1).toString(),
+            query.value(2).toString(), query.value(3).toString(),
+            query.value(4).toString()});
+    }
+    return result;
+}
+
+bool DeviceRepository::acknowledgeOutgoingShare(const QString &deviceId,
+    const QString &id)
+{
+    if (!m_database.isOpen() || deviceId.isEmpty() || id.isEmpty())
+        return false;
+    QSqlQuery query(m_database);
+    query.prepare(QStringLiteral("DELETE FROM outgoing_shares "
+        "WHERE device_id = ? AND id = ?"));
+    query.addBindValue(deviceId);
+    query.addBindValue(id);
+    if (!query.exec()) {
+        m_error = query.lastError().text();
+        return false;
+    }
+    return query.numRowsAffected() == 1;
+}
+
+bool DeviceRepository::clearOutgoingShares()
+{
+    return execute(QStringLiteral("DELETE FROM outgoing_shares"));
 }
 
 NotificationWriteResult DeviceRepository::upsertNotification(
@@ -442,6 +514,115 @@ bool DeviceRepository::pruneNotificationHistory()
         return true;
     m_error = query.lastError().text();
     return false;
+}
+
+TransferOfferResult DeviceRepository::recordIncomingOffer(const TransferRecord &transfer)
+{
+    if (!m_database.isOpen() || transfer.id.isEmpty() || transfer.deviceId.isEmpty()
+        || transfer.fileName.isEmpty() || transfer.size < 0
+        || transfer.sha256.size() != 64)
+        return TransferOfferResult::Error;
+    QSqlQuery existing(m_database);
+    existing.prepare(QStringLiteral("SELECT device_id, source_name, size, sha256, state "
+        "FROM transfers WHERE id = ?"));
+    existing.addBindValue(transfer.id);
+    if (!existing.exec()) {
+        m_error = existing.lastError().text();
+        return TransferOfferResult::Error;
+    }
+    if (existing.next()) {
+        if (existing.value(0).toString() != transfer.deviceId
+            || existing.value(1).toString() != transfer.fileName
+            || existing.value(2).toLongLong() != transfer.size
+            || existing.value(3).toString() != transfer.sha256)
+            return TransferOfferResult::Conflict;
+        if (existing.value(4).toString() == QLatin1String("completed"))
+            return TransferOfferResult::AlreadyCompleted;
+        QSqlQuery retry(m_database);
+        retry.prepare(QStringLiteral("UPDATE transfers SET state='awaiting_approval', "
+            "error_code=NULL, ended_at=NULL WHERE id = ?"));
+        retry.addBindValue(transfer.id);
+        if (retry.exec())
+            return TransferOfferResult::Accepted;
+        m_error = retry.lastError().text();
+        return TransferOfferResult::Error;
+    }
+    QSqlQuery insert(m_database);
+    insert.prepare(QStringLiteral("INSERT INTO transfers(id, device_id, direction, "
+        "source_name, size, sha256, state, started_at) "
+        "VALUES (?, ?, 'incoming', ?, ?, ?, 'awaiting_approval', "
+        "strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))"));
+    insert.addBindValue(transfer.id);
+    insert.addBindValue(transfer.deviceId);
+    insert.addBindValue(transfer.fileName);
+    insert.addBindValue(transfer.size);
+    insert.addBindValue(transfer.sha256);
+    if (insert.exec())
+        return TransferOfferResult::Accepted;
+    m_error = insert.lastError().text();
+    return TransferOfferResult::Error;
+}
+
+bool DeviceRepository::updateTransfer(const QString &id, qint64 confirmedBytes,
+    const QString &state, const QString &destination, const QString &errorCode)
+{
+    if (!m_database.isOpen() || id.isEmpty() || confirmedBytes < 0
+        || (state != QLatin1String("awaiting_approval")
+            && state != QLatin1String("receiving")
+            && state != QLatin1String("completed")
+            && state != QLatin1String("interrupted")
+            && state != QLatin1String("declined")
+            && state != QLatin1String("failed")))
+        return false;
+    QSqlQuery query(m_database);
+    query.prepare(QStringLiteral("UPDATE transfers SET confirmed_bytes = ?, state = ?, "
+        "destination = CASE WHEN ? = '' THEN destination ELSE ? END, "
+        "error_code = CASE WHEN ? = '' THEN NULL ELSE ? END, "
+        "ended_at = CASE WHEN ? IN ('completed', 'interrupted', 'declined', 'failed') "
+        "THEN strftime('%Y-%m-%dT%H:%M:%fZ', 'now') ELSE NULL END "
+        "WHERE id = ?"));
+    query.addBindValue(confirmedBytes);
+    query.addBindValue(state);
+    query.addBindValue(destination);
+    query.addBindValue(destination);
+    query.addBindValue(errorCode);
+    query.addBindValue(errorCode);
+    query.addBindValue(state);
+    query.addBindValue(id);
+    if (query.exec() && query.numRowsAffected() == 1)
+        return true;
+    m_error = query.lastError().text();
+    return false;
+}
+
+QList<TransferRecord> DeviceRepository::transfers(int limit) const
+{
+    QList<TransferRecord> result;
+    if (!m_database.isOpen() || limit < 1 || limit > 500)
+        return result;
+    QSqlQuery query(m_database);
+    query.prepare(QStringLiteral("SELECT id, device_id, source_name, COALESCE(size, 0), "
+        "COALESCE(sha256, ''), confirmed_bytes, state, COALESCE(destination, ''), "
+        "COALESCE(error_code, ''), COALESCE(started_at, ''), COALESCE(ended_at, '') "
+        "FROM transfers ORDER BY started_at DESC LIMIT ?"));
+    query.addBindValue(limit);
+    if (!query.exec())
+        return result;
+    while (query.next()) {
+        result.append({query.value(0).toString(), query.value(1).toString(),
+            query.value(2).toString(), query.value(3).toLongLong(),
+            query.value(4).toString(), query.value(5).toLongLong(),
+            query.value(6).toString(), query.value(7).toString(),
+            query.value(8).toString(), query.value(9).toString(),
+            query.value(10).toString()});
+    }
+    return result;
+}
+
+bool DeviceRepository::clearTransferHistory()
+{
+    return execute(QStringLiteral("DELETE FROM transfers WHERE state IN "
+        "('completed', 'interrupted', 'declined', 'failed')"));
 }
 
 } // namespace linkdeck

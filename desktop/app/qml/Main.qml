@@ -254,10 +254,83 @@ Window {
                         Text {
                             Layout.fillWidth: true
                             wrapMode: Text.WordWrap
-                            text: qsTr("Share text or links from your phone. File transfers, photos, and notifications are being built next.")
+                            text: qsTr("Share text and links with a paired phone. Approved files and selected notifications stay on your local network.")
                             color: Theme.secondaryText
                             font.family: Theme.fontFamily
                             font.pointSize: 11
+                        }
+                        Text {
+                            text: qsTr("Send to phone")
+                            color: Theme.text
+                            font.family: Theme.fontFamily
+                            font.pointSize: 14
+                            font.weight: Font.DemiBold
+                        }
+                        T.TextField {
+                            id: shareInput
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 46
+                            maximumLength: 16384
+                            placeholderText: qsTr("Type or paste text or a link")
+                            color: Theme.text
+                            font.family: Theme.fontFamily
+                            Accessible.name: qsTr("Text to share with phone")
+                            background: Rectangle {
+                                radius: Theme.radius
+                                color: Theme.surfaceRaised
+                                border.color: shareInput.activeFocus ? Theme.accent : Theme.outline
+                            }
+                        }
+                        ListView {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: Math.min(Service.deviceCount * 52, 108)
+                            visible: Service.deviceCount > 0
+                            model: Service.devices
+                            clip: true
+                            delegate: RowLayout {
+                                id: shareTarget
+                                required property string deviceId
+                                required property string deviceName
+                                required property bool online
+                                width: ListView.view.width
+                                height: 52
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: shareTarget.deviceName
+                                        + (shareTarget.online ? qsTr(" · connected") : qsTr(" · offline"))
+                                    textFormat: Text.PlainText
+                                    color: Theme.secondaryText
+                                    elide: Text.ElideRight
+                                }
+                                NavButton {
+                                    label: qsTr("Queue share")
+                                    symbol: "→"
+                                    onClicked: Service.queueShare(shareTarget.deviceId,
+                                        shareInput.text)
+                                }
+                            }
+                        }
+                        Text {
+                            visible: Service.shareStatus.length > 0
+                            Layout.fillWidth: true
+                            text: Service.shareStatus
+                            color: Theme.accent
+                            wrapMode: Text.WordWrap
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Text {
+                                Layout.fillWidth: true
+                                text: qsTr("Waiting on phones: %1").arg(Service.outgoingShares.length)
+                                color: Theme.secondaryText
+                                font.pointSize: 9
+                            }
+                            NavButton {
+                                visible: Service.outgoingShares.length > 0
+                                label: qsTr("Clear queue")
+                                symbol: "×"
+                                onClicked: Service.clearOutgoingShares()
+                            }
                         }
                         RowLayout {
                             Layout.fillWidth: true
@@ -410,6 +483,111 @@ Window {
                     }
 
                     ColumnLayout {
+                        visible: root.page === 2
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        spacing: Theme.space2
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Text {
+                                Layout.fillWidth: true
+                                text: qsTr("Incoming files")
+                                color: Theme.text
+                                font.family: Theme.fontFamily
+                                font.pointSize: 17
+                                font.weight: Font.DemiBold
+                            }
+                            NavButton {
+                                visible: Service.transfers.length > 0
+                                label: qsTr("Clear history")
+                                symbol: "×"
+                                onClicked: Service.clearTransferHistory()
+                            }
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: qsTr("Approved files are saved in %1. Existing files receive a safe new name.")
+                                .arg(Service.transferInbox || qsTr("your Downloads folder"))
+                            color: Theme.secondaryText
+                            textFormat: Text.PlainText
+                            wrapMode: Text.WordWrap
+                        }
+                        Text {
+                            visible: Service.transfers.length === 0
+                            text: qsTr("No incoming transfers. Choose files in the Android app to send them here.")
+                            color: Theme.mutedText
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
+                        }
+                        ListView {
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            visible: Service.transfers.length > 0
+                            model: Service.transfers
+                            spacing: Theme.space1
+                            clip: true
+                            delegate: Rectangle {
+                                id: transferDelegate
+                                required property var modelData
+                                width: ListView.view.width
+                                height: 110
+                                radius: Theme.radius
+                                color: Theme.surfaceRaised
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.margins: Theme.space2
+                                    spacing: Theme.space2
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        Text {
+                                            Layout.fillWidth: true
+                                            text: String(transferDelegate.modelData.fileName)
+                                                + " · " + String(transferDelegate.modelData.deviceName)
+                                            textFormat: Text.PlainText
+                                            color: Theme.text
+                                            font.pointSize: 11
+                                            font.weight: Font.DemiBold
+                                            elide: Text.ElideRight
+                                        }
+                                        Text {
+                                            text: transferDelegate.modelData.state === "awaiting_approval"
+                                                ? qsTr("Waiting for your approval")
+                                                : transferDelegate.modelData.state === "completed"
+                                                    ? qsTr("Completed")
+                                                    : transferDelegate.modelData.state === "interrupted"
+                                                        ? qsTr("Interrupted — retry on phone")
+                                                        : transferDelegate.modelData.state === "declined"
+                                                            ? qsTr("Declined")
+                                                            : transferDelegate.modelData.state === "failed"
+                                                                ? qsTr("Failed verification")
+                                                                : qsTr("%1 / %2 bytes received").arg(
+                                                                    transferDelegate.modelData.confirmedBytes).arg(
+                                                                    transferDelegate.modelData.size)
+                                            color: Theme.secondaryText
+                                            font.pointSize: 9
+                                        }
+                                    }
+                                    NavButton {
+                                        visible: transferDelegate.modelData.state === "awaiting_approval"
+                                        label: qsTr("Decline")
+                                        symbol: "×"
+                                        onClicked: Service.rejectTransfer(
+                                            String(transferDelegate.modelData.id))
+                                    }
+                                    NavButton {
+                                        visible: transferDelegate.modelData.state === "awaiting_approval"
+                                        label: qsTr("Accept")
+                                        symbol: "↓"
+                                        current: true
+                                        onClicked: Service.approveTransfer(
+                                            String(transferDelegate.modelData.id))
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    ColumnLayout {
                         visible: root.page === 4
                         Layout.fillWidth: true
                         Layout.fillHeight: true
@@ -505,7 +683,7 @@ Window {
                     }
 
                     Column {
-                        visible: (root.page >= 2 && root.page <= 3)
+                        visible: root.page === 3
                             || (root.page >= 5 && root.page <= 6)
                         Layout.fillWidth: true
                         spacing: Theme.space2

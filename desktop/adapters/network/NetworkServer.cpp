@@ -1,6 +1,9 @@
 #include "NetworkServer.h"
 
 #include <QCryptographicHash>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -11,6 +14,7 @@
 #include <QSslError>
 #include <QSslKey>
 #include <QSslSocket>
+#include <QStorageInfo>
 #include <QTimer>
 #include <QTimeZone>
 #include <QUrl>
@@ -18,6 +22,8 @@
 
 #include <openssl/crypto.h>
 #include <openssl/rand.h>
+
+#include <algorithm>
 
 namespace linkdeck {
 
@@ -58,6 +64,7 @@ NetworkServer::~NetworkServer()
         socket->abort();
     }
     m_sessions.clear();
+    m_pendingTransfers.clear();
     m_server.close();
 }
 
@@ -215,6 +222,94 @@ void NetworkServer::disconnectDevice(const QString &deviceId)
         socket->abort();
 }
 
+QVariantList NetworkServer::transfers() const
+{
+    QVariantList result;
+    for (const Session &session : m_sessions) {
+        if (!session.transferAwaitingApproval && !session.transferReceiving)
+            continue;
+        result.append(QVariantMap{
+            {QStringLiteral("id"), session.transferOffer.id},
+            {QStringLiteral("deviceId"), session.deviceId},
+            {QStringLiteral("fileName"), session.transferOffer.fileName},
+            {QStringLiteral("size"), session.transferOffer.size},
+            {QStringLiteral("confirmedBytes"), session.receiver
+                ? session.receiver->confirmedBytes() : 0},
+            {QStringLiteral("state"), session.transferAwaitingApproval
+                ? QStringLiteral("awaiting_approval") : QStringLiteral("receiving")},
+        });
+    }
+    return result;
+}
+
+bool NetworkServer::approveTransfer(const QString &transferId,
+    const QString &destinationDirectory)
+{
+    QSslSocket *socket = m_pendingTransfers.value(transferId);
+    auto it = m_sessions.find(socket);
+    if (!socket || it == m_sessions.end() || !it->transferAwaitingApproval)
+        return false;
+    Session &session = it.value();
+    if (!QDir().mkpath(destinationDirectory)) {
+        sendError(socket, session.transferRequestId, QStringLiteral("RETRY_LATER"),
+            QStringLiteral("Cannot create the destination folder"));
+        socket->disconnectFromHost();
+        return false;
+    }
+    QFile::setPermissions(destinationDirectory,
+        QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+    const auto receiver = QSharedPointer<SafeFileReceiver>::create();
+    if (!receiver->accept(session.transferOffer, destinationDirectory)) {
+        sendError(socket, session.transferRequestId, QStringLiteral("RETRY_LATER"),
+            QStringLiteral("Cannot open a safe destination"));
+        socket->disconnectFromHost();
+        return false;
+    }
+    const QStorageInfo storage(destinationDirectory);
+    const qint64 remaining = session.transferOffer.size - receiver->confirmedBytes();
+    if (!storage.isValid() || !storage.isReady() || storage.bytesAvailable() < remaining) {
+        sendError(socket, session.transferRequestId, QStringLiteral("SIZE_LIMIT"),
+            QStringLiteral("Not enough space for this file"));
+        socket->disconnectFromHost();
+        return false;
+    }
+    m_pendingTransfers.remove(transferId);
+    if (!m_repository->updateTransfer(transferId, receiver->confirmedBytes(),
+            QStringLiteral("receiving"), destinationDirectory)) {
+        sendError(socket, session.transferRequestId, QStringLiteral("RETRY_LATER"),
+            QStringLiteral("Cannot save transfer state"));
+        socket->disconnectFromHost();
+        return false;
+    }
+    session.transferAwaitingApproval = false;
+    session.transferReceiving = true;
+    session.receiver = receiver;
+    session.lastCheckpoint = receiver->confirmedBytes();
+    socket->setReadBufferSize(1024 * 1024);
+    protocol::Envelope response;
+    response.kind = QStringLiteral("response");
+    response.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    response.requestId = session.transferRequestId;
+    response.body = {{QStringLiteral("offset"), double(receiver->confirmedBytes())}};
+    send(socket, response);
+    emit transfersChanged();
+    return true;
+}
+
+void NetworkServer::rejectTransfer(const QString &transferId)
+{
+    QSslSocket *socket = m_pendingTransfers.take(transferId);
+    if (!socket || !m_sessions.contains(socket))
+        return;
+    Session &session = m_sessions[socket];
+    m_repository->updateTransfer(transferId, 0, QStringLiteral("declined"));
+    sendError(socket, session.transferRequestId, QStringLiteral("PERMISSION_DENIED"),
+        QStringLiteral("Incoming file was declined"));
+    session.transferAwaitingApproval = false;
+    emit transfersChanged();
+    socket->disconnectFromHost();
+}
+
 void NetworkServer::onConnectionAvailable()
 {
     while (m_server.hasPendingConnections()) {
@@ -238,12 +333,23 @@ void NetworkServer::onConnectionAvailable()
         connect(socket, &QSslSocket::readyRead, this,
             [this, socket]() { onReadyRead(socket); });
         connect(socket, &QSslSocket::disconnected, this, [this, socket]() {
-            const QString deviceId = m_sessions.value(socket).deviceId;
+            const Session session = m_sessions.value(socket);
+            const QString deviceId = session.deviceId;
+            const QString transferId = session.transferOffer.id;
             if (m_pendingSocket == socket)
                 clearInvitation();
+            if (!transferId.isEmpty())
+                m_pendingTransfers.remove(transferId);
+            if (session.transferAwaitingApproval || session.transferReceiving) {
+                m_repository->updateTransfer(transferId, session.receiver
+                    ? session.receiver->confirmedBytes() : 0,
+                    QStringLiteral("interrupted"));
+            }
             m_sessions.remove(socket);
             if (!deviceId.isEmpty())
                 emit devicesChanged();
+            if (!transferId.isEmpty())
+                emit transfersChanged();
             socket->deleteLater();
         });
         QTimer::singleShot(10000, socket, [this, socket]() {
@@ -263,6 +369,35 @@ void NetworkServer::onReadyRead(QSslSocket *socket)
         auto it = m_sessions.find(socket);
         if (it == m_sessions.end())
             return;
+        if (it->transferReceiving && it->receiver
+            && it->receiver->confirmedBytes() < it->transferOffer.size) {
+            const qint64 remaining = it->transferOffer.size
+                - it->receiver->confirmedBytes();
+            const QByteArray chunk = socket->read(std::min<qint64>({remaining,
+                1024 * 1024, socket->bytesAvailable()}));
+            if (chunk.isEmpty() || !it->receiver->append(
+                    it->receiver->confirmedBytes(), chunk)) {
+                sendError(socket, it->transferRequestId, QStringLiteral("RETRY_LATER"),
+                    QStringLiteral("Cannot write incoming file"));
+                socket->disconnectFromHost();
+                return;
+            }
+            const qint64 confirmed = it->receiver->confirmedBytes();
+            if (confirmed - it->lastCheckpoint >= 4 * 1024 * 1024
+                || confirmed == it->transferOffer.size) {
+                if (!m_repository->updateTransfer(it->transferOffer.id, confirmed,
+                        QStringLiteral("receiving"))) {
+                    sendError(socket, it->transferRequestId,
+                        QStringLiteral("RETRY_LATER"),
+                        QStringLiteral("Cannot checkpoint incoming file"));
+                    socket->disconnectFromHost();
+                    return;
+                }
+                it->lastCheckpoint = confirmed;
+            }
+            emit transfersChanged();
+            continue;
+        }
         QVector<protocol::Envelope> frames;
         QString error;
         if (!it->decoder.feed(socket->read(64 * 1024), &frames, &error)) {
@@ -339,6 +474,105 @@ void NetworkServer::handleFrame(QSslSocket *socket, const protocol::Envelope &fr
         return;
     }
     if (session.helloReceived && frame.kind == QLatin1String("request")
+        && frame.operation == QLatin1String("transfer.offer")) {
+        if (!session.capabilities.contains(QStringLiteral("transfer.send"))) {
+            sendError(socket, frame.id, QStringLiteral("CAPABILITY_UNAVAILABLE"),
+                QStringLiteral("This device cannot send files"));
+            return;
+        }
+        const QString transferId = frame.body.value(QStringLiteral("transferId")).toString();
+        const QJsonValue sizeValue = frame.body.value(QStringLiteral("size"));
+        const double size = sizeValue.toDouble(-1);
+        FileOffer offer{transferId,
+            frame.body.value(QStringLiteral("fileName")).toString(),
+            sizeValue.isDouble() && size >= 0 && size <= 100000000000.0
+                ? qint64(size) : -1,
+            frame.body.value(QStringLiteral("sha256")).toString(), session.deviceId};
+        int activeCount = 0;
+        for (const Session &active : m_sessions) {
+            if (active.transferAwaitingApproval || active.transferReceiving)
+                ++activeCount;
+        }
+        if (!SafeFileReceiver::validOffer(offer) || size != double(offer.size)
+            || !session.transferOffer.id.isEmpty()) {
+            sendError(socket, frame.id, QStringLiteral("INVALID_REQUEST"),
+                QStringLiteral("Invalid file offer"));
+            return;
+        }
+        if (activeCount >= 2 || m_pendingTransfers.contains(offer.id)) {
+            sendError(socket, frame.id, QStringLiteral("BUSY"),
+                QStringLiteral("Too many incoming file offers"));
+            return;
+        }
+        for (const Session &active : m_sessions) {
+            if (active.transferOffer.id == offer.id) {
+                sendError(socket, frame.id, QStringLiteral("CONFLICT"),
+                    QStringLiteral("Transfer ID is already in use"));
+                return;
+            }
+        }
+        const TransferOfferResult recorded = m_repository->recordIncomingOffer(
+            {offer.id, session.deviceId, offer.fileName, offer.size, offer.sha256});
+        if (recorded != TransferOfferResult::Accepted) {
+            sendError(socket, frame.id,
+                recorded == TransferOfferResult::Error
+                    ? QStringLiteral("RETRY_LATER") : QStringLiteral("CONFLICT"),
+                recorded == TransferOfferResult::AlreadyCompleted
+                    ? QStringLiteral("Transfer already completed")
+                    : QStringLiteral("Transfer cannot be accepted"));
+            return;
+        }
+        session.transferOffer = offer;
+        session.transferRequestId = frame.id;
+        session.transferAwaitingApproval = true;
+        m_pendingTransfers.insert(offer.id, socket);
+        emit transfersChanged();
+        QTimer::singleShot(120000, socket, [this, transferId, socket]() {
+            if (m_pendingTransfers.value(transferId) == socket)
+                rejectTransfer(transferId);
+        });
+        return;
+    }
+    if (session.helloReceived && frame.kind == QLatin1String("request")
+        && frame.operation == QLatin1String("transfer.finish")) {
+        if (!session.transferReceiving || !session.receiver
+            || frame.body.value(QStringLiteral("transferId")).toString()
+                != session.transferOffer.id
+            || session.receiver->confirmedBytes() != session.transferOffer.size) {
+            sendError(socket, frame.id, QStringLiteral("INVALID_REQUEST"),
+                QStringLiteral("Transfer is incomplete or unknown"));
+            return;
+        }
+        const auto published = session.receiver->finish();
+        if (!published) {
+            const QString code = session.receiver->error()
+                == SafeFileReceiver::Error::HashMismatch
+                ? QStringLiteral("HASH_MISMATCH") : QStringLiteral("RETRY_LATER");
+            if (code == QLatin1String("HASH_MISMATCH")) {
+                m_repository->updateTransfer(session.transferOffer.id,
+                    session.receiver->confirmedBytes(), QStringLiteral("failed"), {}, code);
+                session.transferReceiving = false;
+            }
+            sendError(socket, frame.id, code,
+                QStringLiteral("Incoming file failed verification"));
+            socket->disconnectFromHost();
+            return;
+        }
+        protocol::Envelope response;
+        response.kind = QStringLiteral("response");
+        response.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        response.requestId = frame.id;
+        response.body = {{QStringLiteral("savedName"), QFileInfo(*published).fileName()}};
+        send(socket, response);
+        m_repository->updateTransfer(session.transferOffer.id,
+            session.transferOffer.size, QStringLiteral("completed"), *published);
+        session.transferReceiving = false;
+        session.receiver.clear();
+        emit transfersChanged();
+        socket->disconnectFromHost();
+        return;
+    }
+    if (session.helloReceived && frame.kind == QLatin1String("request")
         && frame.operation == QLatin1String("share.text")) {
         const QString kind = frame.body.value(QStringLiteral("contentType")).toString();
         const QString value = frame.body.value(QStringLiteral("text")).toString();
@@ -364,6 +598,55 @@ void NetworkServer::handleFrame(QSslSocket *socket, const protocol::Envelope &fr
         response.body = {{QStringLiteral("itemId"), frame.id}};
         send(socket, response);
         emit sharedItemsChanged();
+        return;
+    }
+    if (session.helloReceived && frame.kind == QLatin1String("request")
+        && frame.operation == QLatin1String("share.outgoing.list")) {
+        if (!session.capabilities.contains(QStringLiteral("share.receive"))) {
+            sendError(socket, frame.id, QStringLiteral("CAPABILITY_UNAVAILABLE"),
+                QStringLiteral("This device cannot receive shares"));
+            return;
+        }
+        QJsonArray items;
+        for (const OutgoingShare &item : m_repository->outgoingShares(session.deviceId)) {
+            items.append(QJsonObject{
+                {QStringLiteral("id"), item.id},
+                {QStringLiteral("kind"), item.kind},
+                {QStringLiteral("text"), item.text},
+            });
+        }
+        protocol::Envelope response;
+        response.kind = QStringLiteral("response");
+        response.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        response.requestId = frame.id;
+        response.body = {{QStringLiteral("items"), items}};
+        send(socket, response);
+        return;
+    }
+    if (session.helloReceived && frame.kind == QLatin1String("request")
+        && frame.operation == QLatin1String("share.outgoing.ack")) {
+        if (!session.capabilities.contains(QStringLiteral("share.receive"))) {
+            sendError(socket, frame.id, QStringLiteral("CAPABILITY_UNAVAILABLE"),
+                QStringLiteral("This device cannot receive shares"));
+            return;
+        }
+        const QString itemId = frame.body.value(QStringLiteral("itemId")).toString();
+        if (QUuid::fromString(itemId).toString(QUuid::WithoutBraces) != itemId) {
+            sendError(socket, frame.id, QStringLiteral("INVALID_REQUEST"),
+                QStringLiteral("Invalid shared item ID"));
+            return;
+        }
+        if (!m_repository->acknowledgeOutgoingShare(session.deviceId, itemId)) {
+            sendError(socket, frame.id, QStringLiteral("NOT_FOUND"),
+                QStringLiteral("Shared item is unavailable"));
+            return;
+        }
+        protocol::Envelope response;
+        response.kind = QStringLiteral("response");
+        response.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        response.requestId = frame.id;
+        send(socket, response);
+        emit outgoingSharesChanged();
         return;
     }
     if (session.helloReceived && frame.kind == QLatin1String("request")
@@ -499,7 +782,9 @@ void NetworkServer::handleFrame(QSslSocket *socket, const protocol::Envelope &fr
     hello.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
     hello.body = {{QStringLiteral("deviceId"), session.deviceId},
         {QStringLiteral("capabilities"), QJsonArray{QStringLiteral("share.text"),
-            QStringLiteral("notifications.forward")}}};
+            QStringLiteral("share.receive"),
+            QStringLiteral("notifications.forward"),
+            QStringLiteral("transfer.receive")}}};
     send(socket, hello);
     emit devicesChanged();
 }

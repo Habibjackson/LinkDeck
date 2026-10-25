@@ -4,10 +4,13 @@ import android.Manifest
 import android.app.Activity
 import android.app.NotificationManager
 import android.content.ComponentName
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import android.view.ViewGroup
@@ -17,6 +20,7 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.net.Uri
 import android.text.InputFilter
 import org.linkdeck.app.discovery.DesktopDiscovery
 import org.linkdeck.app.connection.DesktopConnectionService
@@ -38,8 +42,10 @@ class MainActivity : Activity() {
     private lateinit var notificationAccessStatus: TextView
     private lateinit var notificationApps: LinearLayout
     private lateinit var forwardingToggle: CheckBox
+    private lateinit var transferRows: LinearLayout
+    private lateinit var incomingShares: LinearLayout
     private var manualAddress: String? = null
-    private val worker = Executors.newSingleThreadExecutor()
+    private val worker = Executors.newFixedThreadPool(2)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -262,6 +268,52 @@ class MainActivity : Activity() {
                 }
             }
         })
+        column.addView(TextView(this).apply {
+            text = "Shared from desktop"
+            textSize = 18f
+        })
+        column.addView(Button(this).apply {
+            text = "Check shares from desktop"
+            setOnClickListener {
+                if (!localNetworkReady()) return@setOnClickListener
+                val desktop = trustedStore.current()
+                if (desktop == null) {
+                    status.text = "Pair a desktop first"
+                    return@setOnClickListener
+                }
+                status.text = "Checking desktop shares…"
+                worker.execute {
+                    try {
+                        val items = PairingClient().fetchDesktopShares(desktop)
+                        runOnUiThread { showDesktopShares(desktop, items) }
+                    } catch (failure: Exception) {
+                        runOnUiThread {
+                            status.text = "Cannot fetch desktop shares: ${failure.message ?: "network error"}"
+                        }
+                    }
+                }
+            }
+        })
+        incomingShares = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        column.addView(incomingShares)
+        column.addView(TextView(this).apply { text = "Send files"; textSize = 18f })
+        column.addView(Button(this).apply {
+            text = "Choose files to send"
+            setOnClickListener {
+                if (!localNetworkReady()) return@setOnClickListener
+                if (trustedStore.current() == null) {
+                    status.text = "Pair a desktop first"
+                    return@setOnClickListener
+                }
+                startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "*/*"
+                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                }, REQUEST_DOCUMENTS)
+            }
+        })
+        transferRows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        column.addView(transferRows)
         readPairingLink(intent)
         readSharedIntent(intent)
         if (trustedStore.current() != null && trustedStore.autoConnectEnabled()
@@ -276,6 +328,106 @@ class MainActivity : Activity() {
         setIntent(intent)
         readPairingLink(intent)
         readSharedIntent(intent)
+    }
+
+    @Deprecated("Android Activity result callback is sufficient without an AndroidX dependency")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQUEST_DOCUMENTS || resultCode != RESULT_OK || data == null)
+            return
+        val selected = mutableListOf<Uri>()
+        data.clipData?.let { clip ->
+            for (index in 0 until minOf(clip.itemCount, 2))
+                selected.add(clip.getItemAt(index).uri)
+        }
+        if (selected.isEmpty()) data.data?.let(selected::add)
+        if (selected.isEmpty()) return
+        for (uri in selected) {
+            val progress = TextView(this).apply { text = "Preparing selected file…" }
+            val retry = Button(this).apply { text = "Retry file"; visibility = Button.GONE }
+            transferRows.addView(progress)
+            transferRows.addView(retry)
+            worker.execute {
+                try {
+                    val prepared = PairingClient().prepareDocument(this, uri)
+                    runOnUiThread {
+                        progress.text = "${prepared.fileName}: waiting for desktop approval"
+                        retry.setOnClickListener {
+                            retry.visibility = Button.GONE
+                            sendPreparedDocument(prepared, progress, retry)
+                        }
+                    }
+                    sendPreparedDocument(prepared, progress, retry)
+                } catch (failure: Exception) {
+                    runOnUiThread {
+                        progress.text = "File preparation failed: ${failure.message ?: "read error"}"
+                    }
+                }
+            }
+        }
+    }
+
+    private fun sendPreparedDocument(document: PairingClient.PreparedDocument,
+        progress: TextView, retry: Button) {
+        val desktop = trustedStore.current()
+        if (desktop == null) {
+            progress.text = "Desktop is no longer paired"
+            return
+        }
+        worker.execute {
+            try {
+                var lastUpdate = 0L
+                val savedName = PairingClient().sendDocument(this, desktop, document) { sent, total ->
+                    val now = SystemClock.elapsedRealtime()
+                    if (now - lastUpdate >= 250 || sent == total) {
+                        lastUpdate = now
+                        runOnUiThread {
+                            progress.text = "${document.fileName}: $sent / $total bytes"
+                        }
+                    }
+                }
+                runOnUiThread {
+                    progress.text = "$savedName saved in the desktop inbox"
+                    retry.visibility = Button.GONE
+                }
+            } catch (failure: Exception) {
+                runOnUiThread {
+                    progress.text = "${document.fileName}: ${failure.message ?: "transfer failed"}"
+                    retry.visibility = Button.VISIBLE
+                }
+            }
+        }
+    }
+
+    private fun showDesktopShares(desktop: org.linkdeck.app.pairing.TrustedDesktop,
+        items: List<PairingClient.DesktopShare>) {
+        incomingShares.removeAllViews()
+        status.text = if (items.isEmpty()) "No shares are waiting on the desktop"
+            else "${items.size} shared item(s) waiting"
+        for (item in items) {
+            incomingShares.addView(TextView(this).apply {
+                text = item.text
+                maxLines = 3
+            })
+            incomingShares.addView(Button(this).apply {
+                text = "Copy and acknowledge"
+                setOnClickListener {
+                    getSystemService(ClipboardManager::class.java).setPrimaryClip(
+                        ClipData.newPlainText("LinkDeck share", item.text))
+                    isEnabled = false
+                    worker.execute {
+                        try {
+                            PairingClient().acknowledgeDesktopShare(desktop, item.id)
+                            runOnUiThread { status.text = "Copied from desktop" }
+                        } catch (failure: Exception) {
+                            runOnUiThread {
+                                status.text = "Copied; desktop acknowledgement failed and may reappear"
+                            }
+                        }
+                    }
+                }
+            })
+        }
     }
 
     override fun onResume() {
@@ -372,5 +524,9 @@ class MainActivity : Activity() {
         discovery.stop()
         worker.shutdownNow()
         super.onDestroy()
+    }
+
+    companion object {
+        private const val REQUEST_DOCUMENTS = 2001
     }
 }

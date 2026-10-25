@@ -1,5 +1,8 @@
 package org.linkdeck.app.pairing
 
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
 import org.json.JSONObject
 import org.json.JSONArray
 import org.linkdeck.app.protocol.EnvelopeCodec
@@ -19,6 +22,106 @@ import javax.net.ssl.X509TrustManager
 
 /** Blocking local-network TLS exchange; invoke only from a worker thread. */
 class PairingClient {
+    data class DesktopShare(val id: String, val kind: String, val text: String)
+
+    fun fetchDesktopShares(desktop: TrustedDesktop): List<DesktopShare> {
+        return openSession(desktop).use { socket ->
+            val items = request(socket, "share.outgoing.list", JSONObject())
+                .body.getJSONArray("items")
+            require(items.length() <= 2)
+            (0 until items.length()).map { index ->
+                val item = items.getJSONObject(index)
+                val id = UUID.fromString(item.getString("id")).toString()
+                val kind = item.getString("kind")
+                val text = item.getString("text")
+                require(kind == "text" || kind == "url")
+                require(text.isNotEmpty() && text.toByteArray(Charsets.UTF_8).size <= 16384)
+                DesktopShare(id, kind, text)
+            }
+        }
+    }
+
+    fun acknowledgeDesktopShare(desktop: TrustedDesktop, itemId: String) {
+        openSession(desktop).use { socket ->
+            request(socket, "share.outgoing.ack",
+                JSONObject().put("itemId", UUID.fromString(itemId).toString()))
+        }
+    }
+
+    data class PreparedDocument(
+        val id: String,
+        val uri: Uri,
+        val fileName: String,
+        val size: Long,
+        val sha256: String,
+    )
+
+    fun prepareDocument(context: Context, uri: Uri): PreparedDocument {
+        val resolver = context.contentResolver
+        var fileName = "shared-file"
+        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+            if (it.moveToFirst())
+                fileName = it.getString(0) ?: fileName
+        }
+        fileName = fileName.replace(Regex("[\\\\/\\p{Cntrl}]"), "_")
+            .trim().ifEmpty { "shared-file" }
+        while (fileName.toByteArray(Charsets.UTF_8).size > 240)
+            fileName = fileName.dropLast(1)
+        require(fileName != "." && fileName != "..")
+        val digest = MessageDigest.getInstance("SHA-256")
+        var size = 0L
+        resolver.openInputStream(uri)?.use { source ->
+            val buffer = ByteArray(1024 * 1024)
+            while (true) {
+                val count = source.read(buffer)
+                if (count < 0) break
+                if (count == 0) continue
+                size += count
+                require(size <= 100_000_000_000L) { "File exceeds the transfer limit" }
+                digest.update(buffer, 0, count)
+            }
+        } ?: error("Cannot read the selected document")
+        val hash = digest.digest().joinToString("") { "%02x".format(it) }
+        return PreparedDocument(UUID.randomUUID().toString(), uri, fileName, size, hash)
+    }
+
+    fun sendDocument(context: Context, desktop: TrustedDesktop,
+        document: PreparedDocument, onProgress: (Long, Long) -> Unit): String {
+        return openSession(desktop).use { socket ->
+            socket.soTimeout = 130_000 // Time for explicit desktop approval.
+            val accepted = request(socket, "transfer.offer", JSONObject()
+                .put("transferId", document.id)
+                .put("fileName", document.fileName)
+                .put("size", document.size)
+                .put("sha256", document.sha256))
+            val offset = accepted.body.getLong("offset")
+            require(offset in 0..document.size) { "Invalid desktop resume offset" }
+            context.contentResolver.openInputStream(document.uri)?.use { source ->
+                val buffer = ByteArray(1024 * 1024)
+                var position = 0L
+                while (position < offset) {
+                    val count = source.read(buffer, 0, minOf(buffer.size.toLong(),
+                        offset - position).toInt())
+                    require(count > 0) { "Selected document changed before resume" }
+                    position += count
+                }
+                onProgress(position, document.size)
+                while (position < document.size) {
+                    val count = source.read(buffer, 0, minOf(buffer.size.toLong(),
+                        document.size - position).toInt())
+                    require(count > 0) { "Selected document changed during transfer" }
+                    socket.outputStream.write(buffer, 0, count)
+                    position += count
+                    onProgress(position, document.size)
+                }
+                require(source.read() < 0) { "Selected document size changed" }
+                socket.outputStream.flush()
+            } ?: error("Cannot reopen the selected document")
+            socket.soTimeout = 30_000
+            request(socket, "transfer.finish", JSONObject().put("transferId", document.id))
+                .body.getString("savedName")
+        }
+    }
     fun enroll(code: PairingCode, phoneName: String, onWaitingApproval: () -> Unit): TrustedDesktop {
         val name = phoneName.take(80).ifBlank { "Android phone" }
         return connect(code.host, code.port, code.certificateSha256).use { socket ->
@@ -138,7 +241,8 @@ class PairingClient {
             kind = "hello", id = UUID.randomUUID().toString(),
             body = JSONObject().put("deviceId", deviceId)
                 .put("capabilities", JSONArray().put("share.text")
-                    .put("notifications.forward")),
+                    .put("notifications.forward").put("transfer.send")
+                    .put("share.receive")),
         ))
         val reply = read(socket)
         require(reply.kind == "hello" && reply.body.getString("deviceId") == deviceId) {

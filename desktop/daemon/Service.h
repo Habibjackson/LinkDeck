@@ -25,10 +25,18 @@ public slots:
     QVariantList Devices() const;
     QVariantList SharedItems() const;
     bool ClearSharedItems();
+    QString QueueShare(const QString &deviceId, const QString &text);
+    QVariantList OutgoingShares() const;
+    bool ClearOutgoingShares();
     QVariantList Notifications() const;
     bool ClearNotifications();
     int NotificationRetentionDays() const;
     bool SetNotificationRetentionDays(int days);
+    QVariantList Transfers() const;
+    QString TransferInbox() const;
+    bool ApproveTransfer(const QString &transferId);
+    void RejectTransfer(const QString &transferId);
+    bool ClearTransferHistory();
     QString BeginPairing(const QString &endpointHost);
     QVariantMap PendingPairing() const;
     bool ApprovePairing(const QString &requestId);
@@ -41,8 +49,10 @@ signals:
     void PendingPairingChanged();
     void StatusChanged();
     void SharedItemsChanged();
+    void OutgoingSharesChanged();
     void NotificationsChanged();
     void NotificationRetentionChanged();
+    void TransfersChanged();
 
 private:
     DeviceRepository *m_repository;
