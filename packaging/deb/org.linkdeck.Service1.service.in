@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=org.linkdeck.Service1
+Exec=@CMAKE_INSTALL_FULL_BINDIR@/linkdeckd
+SystemdService=linkdeckd.service

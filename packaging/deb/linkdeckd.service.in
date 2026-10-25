@@ -2,7 +2,8 @@
 Description=LinkDeck phone companion service
 
 [Service]
-Type=simple
+Type=dbus
+BusName=org.linkdeck.Service1
 ExecStart=@CMAKE_INSTALL_FULL_BINDIR@/linkdeckd
 Restart=on-failure
 RestartSec=5s

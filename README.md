@@ -49,6 +49,11 @@ Run `build/desktop/daemon/linkdeckd` in a graphical session, then
 `build/desktop/app/linkdeck`. The UI speaks to the daemon over the user session
 D-Bus. Closing the window does not stop the daemon. The desktop QR code opens
 LinkDeck on Android; users can also paste the invitation text in the phone app.
+An installed build adds a D-Bus activation entry for on-demand daemon startup
+and a systemd user unit. Enable `linkdeckd.service` in the user session for
+automatic startup at login; distribution packaging and upgrade testing remain
+release work. The local build uses Qt 6.11 from the developer's home directory,
+so the staged install is an activation test, not a portable DEB.
 
 ## Android build
 

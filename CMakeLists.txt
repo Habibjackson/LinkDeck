@@ -18,5 +18,9 @@ add_subdirectory(tests)
 
 configure_file(packaging/deb/linkdeckd.service.in
     ${CMAKE_CURRENT_BINARY_DIR}/linkdeckd.service @ONLY)
+configure_file(packaging/deb/org.linkdeck.Service1.service.in
+    ${CMAKE_CURRENT_BINARY_DIR}/org.linkdeck.Service1.service @ONLY)
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/linkdeckd.service DESTINATION lib/systemd/user)
-install(FILES packaging/deb/linkdeck.desktop DESTINATION share/applications)
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/org.linkdeck.Service1.service
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/dbus-1/services)
+install(FILES packaging/deb/linkdeck.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)

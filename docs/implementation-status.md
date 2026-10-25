@@ -19,7 +19,9 @@ Android 16 phone and Ubuntu 26.04 GNOME host have completed these paths:
 Automated Qt tests cover protocol framing, identity, repository state,
 incoming transfer resume, outgoing transfer offset and device isolation,
 notification reconciliation, and daemon lifecycle. Android JVM tests cover
-protocol fixtures and exact frame reads. See `docs/feasibility/hardware.md`
+protocol fixtures, exact frame reads, and safe partial-download cleanup.
+The staged desktop install passed an isolated D-Bus activation test and
+`systemd-analyze verify` for its user unit. See `docs/feasibility/hardware.md`
 for the physical test record.
 
 ## Remaining Android MVP work, in dependency order
@@ -37,7 +39,8 @@ for the physical test record.
 3. Decide whether the Android system picker satisfies the MVP's selected-media
    browsing journey. If desktop-side remote browsing is required, add a
    permission-scoped catalog, paged thumbnails, and on-demand originals.
-4. Finish package installation, upgrade migrations, GNOME/KDE tray behavior,
+4. Build a distributable DEB with supported Qt runtime dependencies, upgrade
+   migrations, GNOME/KDE tray behavior,
    accessibility, security fault tests, and dependency license inventory.
 
 Cellular controls remain behind a real HFP audio/control call test. No such
