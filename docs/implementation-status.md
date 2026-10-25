@@ -76,7 +76,10 @@ need an installed-package test.
    address fallback also verifies the existing TLS pin before saving a change.
    Reopening the Android app now restarts its foreground connection service
    when auto-connect is enabled, including after an app update stopped that
-   service; this lifecycle path still needs a physical reconnect observation.
+   service. The app-update receiver was tested on the Samsung phone: after
+   `adb install -r`, Android ran the foreground service and the desktop showed
+   the phone online without opening LinkDeck. This does not establish reboot
+   or OEM process-kill reliability.
 2. Exercise both transfer directions with large files, interruption, disk
    pressure, and two concurrent jobs on physical devices. Test the custom
    Android save folder on a provider that supports rename, plus grant loss.

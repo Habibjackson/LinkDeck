@@ -80,9 +80,9 @@ exact transfer ID was approved. Android then sent the file over an additional
 authenticated TLS socket, reported it saved, and the desktop inbox copy's
 SHA-256 matched the source (`55a3aa545159b518f3650d3c67e49d694b84d8131f91b305504b422a1ee44e16`).
 The C++ integration test covers approval, raw streaming, final verification,
-and atomic publication. A 5 GiB physical transfer, interrupted resume, two
-simultaneous phone jobs, and Linux-to-Android sending remain unverified or
-unimplemented.
+and atomic publication. A 5 GiB physical transfer, interrupted resume, and two
+simultaneous phone jobs remain unverified. Desktop-to-phone sending was tested
+separately below.
 
 ## Desktop-to-phone text sharing
 
@@ -103,8 +103,20 @@ saved it in `Pictures/LinkDeck/2026/10`, and listed it through `Photos` as an
 image. The saved file's SHA-256 matched the source
 (`80a388137de01e2b87ad95ec600caab8b947bc953752717a445bef1efe2cbd2c`).
 The protocol integration test separately verifies an invalid date is rejected
-and a duplicate imported hash is declined. Remote phone-library browsing,
-large-batch import, and original metadata retention remain future work.
+and a duplicate imported hash is declined. Browsing explicitly selected phone
+media is implemented and covered by a loopback protocol test; broad library
+browsing, large-batch import, and original metadata retention remain future work.
+
+## App-update reconnection
+
+With auto-connect enabled, the updated Android client received
+`ACTION_MY_PACKAGE_REPLACED` after `adb install -r` on the Samsung phone.
+The `DesktopConnectionService` was running as a foreground `connectedDevice`
+service, and the Linux daemon reported the phone online without the app being
+opened. Android documents this broadcast as an exception to background
+foreground-service start restrictions: [Android foreground-service launch
+restrictions](https://developer.android.com/develop/background-work/services/fgs/restrictions-bg-start).
+This single result does not prove reboot, network-handoff, or OEM-kill recovery.
 
 ## Desktop-to-phone file transfer
 

@@ -11,7 +11,9 @@ import org.linkdeck.app.pairing.TrustedDesktopStore
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val store = TrustedDesktopStore(context)
-        if (intent.action != Intent.ACTION_BOOT_COMPLETED || store.current() == null
+        if (intent.action != Intent.ACTION_BOOT_COMPLETED
+            && intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
+        if (store.current() == null
             || !store.autoConnectEnabled()) return
         if (Build.VERSION.SDK_INT >= 37 && context.checkSelfPermission(
                 "android.permission.ACCESS_LOCAL_NETWORK")
@@ -19,8 +21,9 @@ class BootReceiver : BroadcastReceiver() {
         try {
             context.startForegroundService(Intent(context, DesktopConnectionService::class.java))
         } catch (failure: RuntimeException) {
-            // OEM policy may prevent a boot start. Opening the app retries it.
-            Log.w("LinkDeckConnection", "Boot start unavailable: ${failure.javaClass.simpleName}")
+            // OEM policy may prevent an automatic start. Opening the app retries it.
+            Log.w("LinkDeckConnection",
+                "Automatic start unavailable: ${failure.javaClass.simpleName}")
         }
     }
 }

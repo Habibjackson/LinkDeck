@@ -28,7 +28,9 @@ against the selected canonical path before bytes are sent.
 The application is **in development**. Background reconnect works on the
 tested phone and LAN. Android now retries DNS-SD discovery when a saved
 address fails, while retaining the certificate pin; changed-network and boot
-behavior need physical tests. A paired phone can also verify and save a manual
+behavior need physical tests. A package update did restart the phone's
+foreground service and reconnect it on the tested Samsung. A paired phone can
+also verify and save a manual
 desktop address when multicast discovery is blocked.
 Desktop-to-phone text waits in a per-device queue until the phone app fetches
 it and the user taps Copy. Phone-to-desktop text arrives immediately.
