@@ -23,8 +23,13 @@ for the physical test record.
 
 ## Remaining Android MVP work, in dependency order
 
-1. Rediscover the desktop after Wi-Fi address changes; test phone reboot,
-   laptop sleep/wake, network handoff, and OEM background restrictions.
+1. Validate the new authenticated DNS-SD rediscovery after Wi-Fi address
+   changes; test phone reboot, laptop sleep/wake, network handoff, and OEM
+   background restrictions. A debug test that edited the saved address was
+   inconclusive because Android restarted the notification-listener process
+   while preferences were being changed; the original pairing metadata was
+   restored. Android 10–13 discovery now holds a short-lived Wi-Fi multicast
+   lock as required on older platform releases.
 2. Exercise both transfer directions with large files, interruption, disk
    pressure, and two concurrent jobs on physical devices. Add user-controlled
    cleanup of abandoned phone-private partials and destination configuration.

@@ -3,6 +3,7 @@ package org.linkdeck.app.discovery
 import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.util.Log
 import java.net.Inet4Address
@@ -12,13 +13,21 @@ class DesktopDiscovery(context: Context, private val onUpdate: (List<Candidate>)
     data class Candidate(val name: String, val host: String, val port: Int)
 
     private val manager = context.getSystemService(NsdManager::class.java)
+    private val wifi = context.applicationContext.getSystemService(WifiManager::class.java)
     private val executor = context.mainExecutor
     private val candidates = mutableMapOf<String, Candidate>()
     private val serviceCallbacks = mutableMapOf<String, NsdManager.ServiceInfoCallback>()
     private var listener: NsdManager.DiscoveryListener? = null
+    private var multicastLock: WifiManager.MulticastLock? = null
 
     fun start() {
         if (listener != null) return
+        if (Build.VERSION.SDK_INT < 34) {
+            multicastLock = wifi.createMulticastLock("linkdeck-nsd").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }
         val active = object : NsdManager.DiscoveryListener {
             override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
                 Log.w("LinkDeckDiscovery", "NSD start failed: $errorCode")
@@ -73,7 +82,12 @@ class DesktopDiscovery(context: Context, private val onUpdate: (List<Candidate>)
             }
         }
         listener = active
-        manager.discoverServices("_linkdeck._tcp.", NsdManager.PROTOCOL_DNS_SD, active)
+        try {
+            manager.discoverServices("_linkdeck._tcp.", NsdManager.PROTOCOL_DNS_SD, active)
+        } catch (failure: RuntimeException) {
+            stop()
+            throw failure
+        }
     }
 
     fun stop() {
@@ -83,6 +97,8 @@ class DesktopDiscovery(context: Context, private val onUpdate: (List<Candidate>)
         serviceCallbacks.clear()
         candidates.clear()
         onUpdate(emptyList())
+        multicastLock?.release()
+        multicastLock = null
         try {
             manager.stopServiceDiscovery(active)
         } catch (_: IllegalArgumentException) {

@@ -8,14 +8,20 @@ import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.util.Log
 import org.linkdeck.app.MainActivity
+import org.linkdeck.app.discovery.DesktopDiscovery
 import org.linkdeck.app.notifications.NotificationBridge
 import org.linkdeck.app.notifications.NotificationEvent
 import org.linkdeck.app.pairing.PairingClient
+import org.linkdeck.app.pairing.TrustedDesktop
 import org.linkdeck.app.pairing.TrustedDesktopStore
 import java.util.concurrent.Executors
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.SSLSocket
 
@@ -59,7 +65,7 @@ class DesktopConnectionService : Service() {
                 break
             }
             try {
-                client.openSession(desktop).use { connected ->
+                connectWithRediscovery(client, store, desktop).use { connected ->
                     socket = connected
                     delaySeconds = 2
                     updateNotification("Connected to desktop")
@@ -95,6 +101,61 @@ class DesktopConnectionService : Service() {
                 break
             }
             delaySeconds = (delaySeconds * 2).coerceAtMost(30)
+        }
+    }
+
+    private fun connectWithRediscovery(client: PairingClient,
+        store: TrustedDesktopStore, desktop: TrustedDesktop): SSLSocket {
+        try {
+            return client.openSession(desktop)
+        } catch (originalFailure: Exception) {
+            updateNotification("Looking for desktop on this network")
+            val candidates = discoverCandidates()
+            for (candidate in candidates.take(8)) {
+                if (candidate.host == desktop.host && candidate.port == desktop.port)
+                    continue
+                val updated = desktop.copy(host = candidate.host, port = candidate.port)
+                try {
+                    val socket = client.openSession(updated)
+                    if (!store.updateEndpoint(desktop, updated.host, updated.port)) {
+                        socket.close()
+                        throw IllegalStateException("Paired desktop changed during discovery")
+                    }
+                    return socket
+                } catch (_: Exception) {
+                    // DNS-SD only locates candidates. The pinned TLS handshake
+                    // and hello determine whether one is the trusted desktop.
+                }
+            }
+            throw originalFailure
+        }
+    }
+
+    private fun discoverCandidates(): List<DesktopDiscovery.Candidate> {
+        val found = mutableListOf<DesktopDiscovery.Candidate>()
+        val firstResult = CountDownLatch(1)
+        val mainHandler = Handler(Looper.getMainLooper())
+        val browser = DesktopDiscovery(this) { candidates ->
+            synchronized(found) {
+                found.clear()
+                found.addAll(candidates)
+            }
+            if (candidates.isNotEmpty()) firstResult.countDown()
+        }
+        try {
+            mainHandler.post {
+                try {
+                    browser.start()
+                } catch (failure: RuntimeException) {
+                    Log.w("LinkDeckConnection", "Discovery unavailable: ${failure.javaClass.simpleName}")
+                    firstResult.countDown()
+                }
+            }
+            firstResult.await(6, TimeUnit.SECONDS)
+            if (synchronized(found) { found.isNotEmpty() }) Thread.sleep(750)
+            return synchronized(found) { found.toList() }
+        } finally {
+            mainHandler.post { browser.stop() }
         }
     }
 

@@ -195,10 +195,14 @@ class MainActivity : Activity() {
         column.addView(Button(this).apply {
             text = "Forget desktop"
             setOnClickListener {
-                trustedStore.clear()
-                startService(Intent(this@MainActivity, DesktopConnectionService::class.java)
-                    .setAction(DesktopConnectionService.ACTION_STOP))
-                status.text = "Desktop forgotten on this phone"
+                try {
+                    trustedStore.clear()
+                    startService(Intent(this@MainActivity, DesktopConnectionService::class.java)
+                        .setAction(DesktopConnectionService.ACTION_STOP))
+                    status.text = "Desktop forgotten on this phone"
+                } catch (failure: Exception) {
+                    status.text = "Could not forget desktop: ${failure.message ?: "storage error"}"
+                }
             }
         })
         column.addView(TextView(this).apply {
