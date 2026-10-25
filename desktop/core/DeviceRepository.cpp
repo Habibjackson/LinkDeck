@@ -135,6 +135,12 @@ bool DeviceRepository::initialize()
         "id TEXT PRIMARY KEY, device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE, "
         "kind TEXT NOT NULL, body TEXT NOT NULL, created_at TEXT NOT NULL)")))
         return false;
+    if (!execute(QStringLiteral("CREATE TABLE IF NOT EXISTS outgoing_files ("
+        "id TEXT PRIMARY KEY, device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE, "
+        "path TEXT NOT NULL, file_name TEXT NOT NULL, size INTEGER NOT NULL, "
+        "sha256 TEXT NOT NULL, "
+        "modified_ms INTEGER NOT NULL, created_at TEXT NOT NULL)")))
+        return false;
     return execute(QStringLiteral("CREATE TABLE IF NOT EXISTS settings ("
         "key TEXT PRIMARY KEY, value TEXT NOT NULL)"));
 }
@@ -332,6 +338,133 @@ bool DeviceRepository::acknowledgeOutgoingShare(const QString &deviceId,
         return false;
     }
     return query.numRowsAffected() == 1;
+}
+
+bool DeviceRepository::queueOutgoingFile(const OutgoingFile &file)
+{
+    if (!m_database.isOpen() || file.id.isEmpty() || file.deviceId.isEmpty()
+        || file.path.isEmpty() || file.fileName.isEmpty() || file.size < 0
+        || file.size > 100000000000LL || file.sha256.size() != 64
+        || file.modifiedMs <= 0)
+        return false;
+    QSqlQuery count(m_database);
+    count.prepare(QStringLiteral("SELECT COUNT(*) FROM outgoing_files WHERE device_id = ?"));
+    count.addBindValue(file.deviceId);
+    if (!count.exec() || !count.next() || count.value(0).toInt() >= 20)
+        return false;
+    if (!m_database.transaction())
+        return false;
+    QSqlQuery query(m_database);
+    query.prepare(QStringLiteral("INSERT INTO outgoing_files(id, device_id, path, file_name, "
+        "size, sha256, modified_ms, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, "
+        "strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))"));
+    query.addBindValue(file.id);
+    query.addBindValue(file.deviceId);
+    query.addBindValue(file.path);
+    query.addBindValue(file.fileName);
+    query.addBindValue(file.size);
+    query.addBindValue(file.sha256);
+    query.addBindValue(file.modifiedMs);
+    if (!query.exec()) {
+        m_error = query.lastError().text();
+        m_database.rollback();
+        return false;
+    }
+    QSqlQuery history(m_database);
+    history.prepare(QStringLiteral("INSERT INTO transfers(id, device_id, direction, "
+        "source_name, size, sha256, state, started_at) "
+        "VALUES (?, ?, 'outgoing', ?, ?, ?, 'queued', "
+        "strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))"));
+    history.addBindValue(file.id);
+    history.addBindValue(file.deviceId);
+    history.addBindValue(file.fileName);
+    history.addBindValue(file.size);
+    history.addBindValue(file.sha256);
+    if (!history.exec()) {
+        m_error = history.lastError().text();
+        m_database.rollback();
+        return false;
+    }
+    return m_database.commit();
+}
+
+QList<OutgoingFile> DeviceRepository::outgoingFiles(const QString &deviceId,
+    int limit) const
+{
+    QList<OutgoingFile> result;
+    if (!m_database.isOpen() || deviceId.isEmpty() || limit < 1 || limit > 20)
+        return result;
+    QSqlQuery query(m_database);
+    query.prepare(QStringLiteral("SELECT id, device_id, path, file_name, size, "
+        "sha256, modified_ms, created_at FROM outgoing_files WHERE device_id = ? "
+        "ORDER BY created_at LIMIT ?"));
+    query.addBindValue(deviceId);
+    query.addBindValue(limit);
+    if (!query.exec())
+        return result;
+    while (query.next()) {
+        result.append({query.value(0).toString(), query.value(1).toString(),
+            query.value(2).toString(), query.value(3).toString(),
+            query.value(4).toLongLong(), query.value(5).toString(),
+            query.value(6).toLongLong(), query.value(7).toString()});
+    }
+    return result;
+}
+
+std::optional<OutgoingFile> DeviceRepository::outgoingFile(
+    const QString &deviceId, const QString &fileId) const
+{
+    if (deviceId.isEmpty() || fileId.isEmpty())
+        return std::nullopt;
+    QSqlQuery query(m_database);
+    query.prepare(QStringLiteral("SELECT id, device_id, path, file_name, size, "
+        "sha256, modified_ms, created_at FROM outgoing_files WHERE device_id = ? AND id = ?"));
+    query.addBindValue(deviceId);
+    query.addBindValue(fileId);
+    if (!query.exec() || !query.next())
+        return std::nullopt;
+    return OutgoingFile{query.value(0).toString(), query.value(1).toString(),
+        query.value(2).toString(), query.value(3).toString(),
+        query.value(4).toLongLong(), query.value(5).toString(),
+        query.value(6).toLongLong(), query.value(7).toString()};
+}
+
+bool DeviceRepository::removeOutgoingFile(const QString &deviceId, const QString &fileId,
+    const QString &finalState)
+{
+    if (!m_database.isOpen() || deviceId.isEmpty() || fileId.isEmpty()
+        || (finalState != QLatin1String("completed")
+            && finalState != QLatin1String("declined"))
+        || !m_database.transaction())
+        return false;
+    QSqlQuery query(m_database);
+    query.prepare(QStringLiteral("DELETE FROM outgoing_files WHERE device_id = ? AND id = ?"));
+    query.addBindValue(deviceId);
+    query.addBindValue(fileId);
+    if (!query.exec()) {
+        m_error = query.lastError().text();
+        m_database.rollback();
+        return false;
+    }
+    if (query.numRowsAffected() != 1) {
+        m_database.rollback();
+        return false;
+    }
+    QSqlQuery history(m_database);
+    history.prepare(QStringLiteral("UPDATE transfers SET state = ?, "
+        "confirmed_bytes = CASE WHEN ? = 'completed' THEN size ELSE 0 END, "
+        "ended_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') "
+        "WHERE id = ? AND device_id = ? AND direction = 'outgoing'"));
+    history.addBindValue(finalState);
+    history.addBindValue(finalState);
+    history.addBindValue(fileId);
+    history.addBindValue(deviceId);
+    if (!history.exec() || history.numRowsAffected() != 1) {
+        m_error = history.lastError().text();
+        m_database.rollback();
+        return false;
+    }
+    return m_database.commit();
 }
 
 bool DeviceRepository::clearOutgoingShares()
@@ -606,7 +739,8 @@ QList<TransferRecord> DeviceRepository::transfers(int limit) const
     QSqlQuery query(m_database);
     query.prepare(QStringLiteral("SELECT id, device_id, source_name, COALESCE(size, 0), "
         "COALESCE(sha256, ''), confirmed_bytes, state, COALESCE(destination, ''), "
-        "COALESCE(error_code, ''), COALESCE(started_at, ''), COALESCE(ended_at, '') "
+        "COALESCE(error_code, ''), COALESCE(started_at, ''), COALESCE(ended_at, ''), "
+        "direction "
         "FROM transfers ORDER BY started_at DESC LIMIT ?"));
     query.addBindValue(limit);
     if (!query.exec())
@@ -617,7 +751,7 @@ QList<TransferRecord> DeviceRepository::transfers(int limit) const
             query.value(4).toString(), query.value(5).toLongLong(),
             query.value(6).toString(), query.value(7).toString(),
             query.value(8).toString(), query.value(9).toString(),
-            query.value(10).toString()});
+            query.value(10).toString(), query.value(11).toString()});
     }
     return result;
 }

@@ -6,6 +6,7 @@
 #include "SafeFileReceiver.h"
 
 #include <QDateTime>
+#include <QFile>
 #include <QHash>
 #include <QObject>
 #include <QSet>
@@ -35,6 +36,7 @@ public:
     bool approveTransfer(const QString &transferId, const QString &destinationDirectory);
     void rejectTransfer(const QString &transferId);
     std::optional<FileOffer> transferOffer(const QString &transferId) const;
+    bool cancelOutgoingFile(const QString &deviceId, const QString &fileId);
 
 signals:
     void pendingPairingChanged();
@@ -45,6 +47,7 @@ signals:
     void notificationArrived(const QString &app);
     void transfersChanged();
     void importsChanged();
+    void outgoingFilesChanged();
 
 private:
     struct Session {
@@ -64,11 +67,15 @@ private:
         QSharedPointer<SafeFileReceiver> receiver;
         qint64 lastCheckpoint = 0;
         bool photoHashReserved = false;
+        QSharedPointer<QFile> outgoingSource;
+        QString outgoingFileId;
+        qint64 outgoingRemaining = 0;
     };
 
     static QString suggestedHost();
     void onConnectionAvailable();
     void onReadyRead(QSslSocket *socket);
+    void pumpOutgoingFile(QSslSocket *socket);
     void handleFrame(QSslSocket *socket, const protocol::Envelope &frame);
     void send(QSslSocket *socket, const protocol::Envelope &frame);
     void sendError(QSslSocket *socket, const QString &requestId,

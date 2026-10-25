@@ -1,6 +1,8 @@
 package org.linkdeck.app.protocol
 
 import org.json.JSONObject
+import java.io.DataInputStream
+import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.UUID
@@ -68,6 +70,16 @@ object EnvelopeCodec {
             require(validId(eventId) && cursor != null)
         }
         return Envelope(major, minor, kind, id, body, operation, requestId, eventId, cursor)
+    }
+
+    /** Reads one frame exactly, leaving subsequent raw transfer bytes untouched. */
+    fun readFrame(input: InputStream): Envelope {
+        val stream = DataInputStream(input)
+        val length = stream.readInt()
+        require(length in 1..MAX_CONTROL_BYTES)
+        val payload = ByteArray(length)
+        stream.readFully(payload)
+        return decode(payload)
     }
 
     private fun exactInteger(json: JSONObject, field: String, low: Int, high: Int): Int {

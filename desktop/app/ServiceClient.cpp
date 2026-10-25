@@ -7,6 +7,12 @@
 #include <QDBusPendingReply>
 #include <QClipboard>
 #include <QGuiApplication>
+#include <QCryptographicHash>
+#include <QFile>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QFutureWatcher>
+#include <QtConcurrent>
 
 namespace linkdeck {
 namespace {
@@ -54,6 +60,8 @@ int ServiceClient::notificationRetentionDays() const { return m_notificationRete
 QVariantList ServiceClient::transfers() const { return m_transfers; }
 QString ServiceClient::transferInbox() const { return m_transferInbox; }
 QVariantList ServiceClient::photos() const { return m_photos; }
+QVariantList ServiceClient::outgoingFiles() const { return m_outgoingFiles; }
+QString ServiceClient::fileStatus() const { return m_fileStatus; }
 
 void ServiceClient::setOffline()
 {
@@ -72,6 +80,8 @@ void ServiceClient::setOffline()
     m_transfers.clear();
     m_transferInbox.clear();
     m_photos.clear();
+    m_outgoingFiles.clear();
+    m_fileStatus.clear();
     emit stateChanged();
     emit pairingChanged();
     emit sharedItemsChanged();
@@ -79,6 +89,7 @@ void ServiceClient::setOffline()
     emit notificationsChanged();
     emit transfersChanged();
     emit photosChanged();
+    emit outgoingFilesChanged();
 }
 
 void ServiceClient::refresh()
@@ -92,6 +103,113 @@ void ServiceClient::refresh()
     fetchNotificationRetention();
     fetchTransfers();
     fetchPhotos();
+    fetchOutgoingFiles();
+}
+
+void ServiceClient::fetchOutgoingFiles()
+{
+    if (!m_available)
+        return;
+    QDBusInterface service(QString::fromLatin1(ServiceName), QString::fromLatin1(ObjectPath),
+        QString::fromLatin1(ServiceName), QDBusConnection::sessionBus());
+    auto *watcher = new QDBusPendingCallWatcher(
+        service.asyncCall(QStringLiteral("OutgoingFiles")), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher]() {
+        QDBusPendingReply<QVariantList> reply = *watcher;
+        watcher->deleteLater();
+        if (!reply.isError() && m_outgoingFiles != reply.value()) {
+            m_outgoingFiles = reply.value();
+            emit outgoingFilesChanged();
+        }
+    });
+}
+
+void ServiceClient::chooseFile(const QString &deviceId)
+{
+    if (!m_available || deviceId.isEmpty())
+        return;
+    const QString selected = QFileDialog::getOpenFileName(nullptr,
+        QStringLiteral("Choose a file to send to your phone"));
+    if (selected.isEmpty())
+        return;
+    m_fileStatus = QStringLiteral("Checking selected file…");
+    emit outgoingFilesChanged();
+    auto *watcher = new QFutureWatcher<QVariantMap>(this);
+    connect(watcher, &QFutureWatcher<QVariantMap>::finished, this,
+        [this, watcher, deviceId]() {
+            const QVariantMap candidate = watcher->result();
+            watcher->deleteLater();
+            if (candidate.isEmpty()) {
+                m_fileStatus = QStringLiteral("The selected file changed or cannot be read");
+                emit outgoingFilesChanged();
+                return;
+            }
+            QDBusInterface service(QString::fromLatin1(ServiceName),
+                QString::fromLatin1(ObjectPath), QString::fromLatin1(ServiceName),
+                QDBusConnection::sessionBus());
+            auto *queued = new QDBusPendingCallWatcher(service.asyncCall(
+                QStringLiteral("QueueFile"), deviceId,
+                candidate.value(QStringLiteral("path")),
+                candidate.value(QStringLiteral("size")),
+                candidate.value(QStringLiteral("sha256")),
+                candidate.value(QStringLiteral("modifiedMs"))), this);
+            connect(queued, &QDBusPendingCallWatcher::finished, this,
+                [this, queued]() {
+                    QDBusPendingReply<QString> reply = *queued;
+                    queued->deleteLater();
+                    m_fileStatus = reply.isError() || reply.value().isEmpty()
+                        ? QStringLiteral("Could not queue the selected file")
+                        : QStringLiteral("File queued. Open LinkDeck on your phone to download it.");
+                    emit outgoingFilesChanged();
+                    fetchOutgoingFiles();
+                });
+        });
+    watcher->setFuture(QtConcurrent::run([selected]() -> QVariantMap {
+        const QFileInfo before(selected);
+        if (!before.isFile() || !before.isReadable() || before.size() < 0
+            || before.size() > 100000000000LL)
+            return {};
+        const QString path = before.canonicalFilePath();
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly))
+            return {};
+        QCryptographicHash hash(QCryptographicHash::Sha256);
+        QByteArray buffer(1024 * 1024, Qt::Uninitialized);
+        while (true) {
+            const qint64 count = file.read(buffer.data(), buffer.size());
+            if (count < 0)
+                return {};
+            if (count == 0)
+                break;
+            hash.addData(QByteArrayView(buffer.constData(), count));
+        }
+        file.close();
+        const QFileInfo after(path);
+        if (!after.isFile() || after.isSymLink()
+            || after.size() != before.size()
+            || after.lastModified() != before.lastModified())
+            return {};
+        return QVariantMap{
+            {QStringLiteral("path"), path},
+            {QStringLiteral("size"), before.size()},
+            {QStringLiteral("sha256"), QString::fromLatin1(hash.result().toHex())},
+            {QStringLiteral("modifiedMs"), before.lastModified().toMSecsSinceEpoch()},
+        };
+    }));
+}
+
+void ServiceClient::cancelOutgoingFile(const QString &deviceId, const QString &fileId)
+{
+    if (!m_available || deviceId.isEmpty() || fileId.isEmpty())
+        return;
+    QDBusInterface service(QString::fromLatin1(ServiceName), QString::fromLatin1(ObjectPath),
+        QString::fromLatin1(ServiceName), QDBusConnection::sessionBus());
+    auto *watcher = new QDBusPendingCallWatcher(service.asyncCall(
+        QStringLiteral("CancelOutgoingFile"), deviceId, fileId), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher]() {
+        watcher->deleteLater();
+        fetchOutgoingFiles();
+    });
 }
 
 void ServiceClient::fetchPhotos()

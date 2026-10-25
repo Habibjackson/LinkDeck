@@ -35,7 +35,9 @@ int main(int argc, char *argv[])
         QTextStream(stderr) << "Cannot register LinkDeck D-Bus service\n";
         return 2;
     }
-    QTimer::singleShot(0, &app, [&service, &network, &discovery]() {
+    QTimer readinessRetry;
+    readinessRetry.setInterval(30000);
+    const auto startNetwork = [&service, &network, &discovery, &readinessRetry]() {
         linkdeck::SecretServiceStore secrets;
         const linkdeck::IdentityLoad identity = linkdeck::loadOrCreateDesktopIdentity(secrets);
         QString error;
@@ -51,6 +53,12 @@ int main(int argc, char *argv[])
                 ? QStringLiteral("Ready for secure local pairing")
                 : identity.identity ? QStringLiteral("Cannot open secure network listener")
                                     : QStringLiteral("Secure credential storage is unavailable or locked"));
-    });
+        if (ready)
+            readinessRetry.stop();
+        else if (!readinessRetry.isActive())
+            readinessRetry.start();
+    };
+    QObject::connect(&readinessRetry, &QTimer::timeout, &app, startNetwork);
+    QTimer::singleShot(0, &app, startNetwork);
     return app.exec();
 }

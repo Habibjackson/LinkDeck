@@ -38,6 +38,10 @@ public slots:
     void RejectTransfer(const QString &transferId);
     bool ClearTransferHistory();
     QVariantList Photos() const;
+    QString QueueFile(const QString &deviceId, const QString &path,
+        qint64 size, const QString &sha256, qint64 modifiedMs);
+    QVariantList OutgoingFiles() const;
+    bool CancelOutgoingFile(const QString &deviceId, const QString &fileId);
     QString BeginPairing(const QString &endpointHost);
     QVariantMap PendingPairing() const;
     bool ApprovePairing(const QString &requestId);
@@ -55,6 +59,7 @@ signals:
     void NotificationRetentionChanged();
     void TransfersChanged();
     void PhotosChanged();
+    void OutgoingFilesChanged();
 
 private:
     DeviceRepository *m_repository;

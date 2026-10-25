@@ -32,6 +32,17 @@ struct OutgoingShare {
     QString createdAt;
 };
 
+struct OutgoingFile {
+    QString id;
+    QString deviceId;
+    QString path;
+    QString fileName;
+    qint64 size = 0;
+    QString sha256;
+    qint64 modifiedMs = 0;
+    QString createdAt;
+};
+
 struct PhoneNotification {
     QString deviceId;
     QString sourceKey;
@@ -57,6 +68,7 @@ struct TransferRecord {
     QString errorCode;
     QString startedAt;
     QString endedAt;
+    QString direction;
 };
 
 struct ImportedMedia {
@@ -91,6 +103,12 @@ public:
         int limit = 2) const;
     bool acknowledgeOutgoingShare(const QString &deviceId, const QString &id);
     bool clearOutgoingShares();
+    bool queueOutgoingFile(const OutgoingFile &file);
+    QList<OutgoingFile> outgoingFiles(const QString &deviceId, int limit = 20) const;
+    std::optional<OutgoingFile> outgoingFile(const QString &deviceId,
+        const QString &fileId) const;
+    bool removeOutgoingFile(const QString &deviceId, const QString &fileId,
+        const QString &finalState = QStringLiteral("completed"));
     NotificationWriteResult upsertNotification(const PhoneNotification &notification);
     NotificationWriteResult removeNotification(const QString &deviceId,
         const QString &sourceKey);

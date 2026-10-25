@@ -1,17 +1,22 @@
 package org.linkdeck.app.pairing
 
 import android.content.Context
+import android.content.ContentValues
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.provider.MediaStore
+import android.os.Environment
+import android.webkit.MimeTypeMap
 import org.json.JSONObject
 import org.json.JSONArray
 import org.linkdeck.app.protocol.EnvelopeCodec
-import org.linkdeck.app.protocol.FrameDecoder
 import org.linkdeck.app.notifications.NotificationEvent
 import org.linkdeck.app.notifications.PhoneNotification
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
@@ -27,6 +32,177 @@ import javax.net.ssl.X509TrustManager
 /** Blocking local-network TLS exchange; invoke only from a worker thread. */
 class PairingClient {
     data class DesktopShare(val id: String, val kind: String, val text: String)
+    data class DesktopFile(val id: String, val fileName: String,
+        val size: Long, val sha256: String)
+
+    fun fetchDesktopFiles(desktop: TrustedDesktop): List<DesktopFile> {
+        return openSession(desktop).use { socket ->
+            val items = request(socket, "transfer.outgoing.list", JSONObject())
+                .body.getJSONArray("items")
+            require(items.length() <= 20)
+            (0 until items.length()).map { index ->
+                val item = items.getJSONObject(index)
+                val id = UUID.fromString(item.getString("id")).toString()
+                val name = item.getString("fileName")
+                val size = item.getLong("size")
+                val sha256 = item.getString("sha256")
+                require(name.isNotEmpty() && name != "." && name != ".."
+                    && name.toByteArray(Charsets.UTF_8).size <= 240
+                    && !name.contains('/') && !name.contains('\\')
+                    && name.none { Character.isISOControl(it) })
+                require(size in 0..100_000_000_000L
+                    && sha256.matches(Regex("[0-9a-f]{64}")))
+                DesktopFile(id, name, size, sha256)
+            }
+        }
+    }
+
+    private fun digestFile(file: File, digest: MessageDigest) {
+        FileInputStream(file).use { source ->
+            val buffer = ByteArray(1024 * 1024)
+            while (true) {
+                val count = source.read(buffer)
+                if (count < 0) break
+                if (count > 0) digest.update(buffer, 0, count)
+            }
+        }
+    }
+
+    private fun hex(digest: MessageDigest): String =
+        digest.digest().joinToString("") { "%02x".format(it) }
+
+    fun downloadDesktopFile(context: Context, desktop: TrustedDesktop,
+        file: DesktopFile, onProgress: (Long, Long) -> Unit): File {
+        val directory = File(context.getExternalFilesDir(null) ?: context.filesDir,
+            "incoming")
+        require(directory.isDirectory || directory.mkdirs()) { "Cannot prepare private inbox" }
+        val id = UUID.fromString(file.id).toString()
+        val partial = File(directory, "$id.part")
+        val ready = File(directory, "$id.ready")
+        if (ready.isFile && ready.length() == file.size) {
+            val digest = MessageDigest.getInstance("SHA-256")
+            digestFile(ready, digest)
+            if (hex(digest) == file.sha256) return ready
+            ready.delete()
+        }
+        if (partial.length() > file.size) partial.delete()
+        val offset = partial.length()
+        require(directory.usableSpace >= file.size - offset + 1024 * 1024) {
+            "Not enough phone storage for the private download"
+        }
+        val digest = MessageDigest.getInstance("SHA-256")
+        if (offset > 0) digestFile(partial, digest)
+        openSession(desktop).use { socket ->
+            socket.soTimeout = 30_000
+            val accepted = request(socket, "transfer.outgoing.get", JSONObject()
+                .put("fileId", id).put("offset", offset)).body
+            require(accepted.getString("fileId") == id
+                && accepted.getLong("offset") == offset
+                && accepted.getLong("size") == file.size
+                && accepted.getString("sha256") == file.sha256) {
+                "Desktop file changed before download"
+            }
+            FileOutputStream(partial, true).use { target ->
+                val buffer = ByteArray(1024 * 1024)
+                var received = offset
+                onProgress(received, file.size)
+                while (received < file.size) {
+                    val count = socket.inputStream.read(buffer, 0,
+                        minOf(buffer.size.toLong(), file.size - received).toInt())
+                    require(count > 0) { "Desktop connection ended during download" }
+                    target.write(buffer, 0, count)
+                    digest.update(buffer, 0, count)
+                    received += count
+                    onProgress(received, file.size)
+                }
+                target.fd.sync()
+            }
+        }
+        if (hex(digest) != file.sha256) {
+            partial.delete()
+            error("Downloaded file failed SHA-256 verification")
+        }
+        require(partial.renameTo(ready)) { "Cannot finalize private download" }
+        return ready
+    }
+
+    fun publishDesktopFile(context: Context, file: DesktopFile, ready: File): String {
+        require(ready.isFile && ready.length() == file.size)
+        val resolver = context.contentResolver
+        val extension = file.fileName.substringAfterLast('.', "").lowercase()
+        val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension)
+            ?: "application/octet-stream"
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, file.fileName)
+            put(MediaStore.MediaColumns.MIME_TYPE, mime)
+            put(MediaStore.MediaColumns.RELATIVE_PATH,
+                Environment.DIRECTORY_DOWNLOADS + "/LinkDeck")
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            ?: error("Cannot create a pending Downloads entry")
+        var publishedSuccessfully = false
+        try {
+            val digest = MessageDigest.getInstance("SHA-256")
+            resolver.openOutputStream(uri, "w")?.use { target ->
+                FileInputStream(ready).use { source ->
+                    val buffer = ByteArray(1024 * 1024)
+                    while (true) {
+                        val count = source.read(buffer)
+                        if (count < 0) break
+                        if (count == 0) continue
+                        target.write(buffer, 0, count)
+                        digest.update(buffer, 0, count)
+                    }
+                }
+                target.flush()
+            } ?: error("Cannot write pending Downloads entry")
+            require(hex(digest) == file.sha256) { "Source changed while saving" }
+            val storedDigest = MessageDigest.getInstance("SHA-256")
+            resolver.openInputStream(uri)?.use { source ->
+                val buffer = ByteArray(1024 * 1024)
+                while (true) {
+                    val count = source.read(buffer)
+                    if (count < 0) break
+                    if (count > 0) storedDigest.update(buffer, 0, count)
+                }
+            } ?: error("Cannot verify pending Downloads entry")
+            require(hex(storedDigest) == file.sha256) {
+                "Saved file failed SHA-256 verification"
+            }
+            val published = ContentValues().apply {
+                put(MediaStore.MediaColumns.IS_PENDING, 0)
+            }
+            require(resolver.update(uri, published, null, null) == 1) {
+                "Cannot publish verified file"
+            }
+            publishedSuccessfully = true
+            val actualName = runCatching {
+                resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME),
+                    null, null, null)?.use {
+                    if (it.moveToFirst()) it.getString(0) else null
+                }
+            }.getOrNull()
+            return actualName ?: file.fileName
+        } catch (failure: Exception) {
+            if (!publishedSuccessfully) runCatching { resolver.delete(uri, null, null) }
+            throw failure
+        }
+    }
+
+    fun acknowledgeDesktopFile(desktop: TrustedDesktop, fileId: String) {
+        openSession(desktop).use { socket ->
+            request(socket, "transfer.outgoing.ack",
+                JSONObject().put("fileId", UUID.fromString(fileId).toString()))
+        }
+    }
+
+    fun clearVerifiedDownload(context: Context, fileId: String) {
+        val id = UUID.fromString(fileId).toString()
+        File(File(context.getExternalFilesDir(null) ?: context.filesDir, "incoming"),
+            "$id.ready").delete()
+    }
+
 
     fun fetchDesktopShares(desktop: TrustedDesktop): List<DesktopShare> {
         return openSession(desktop).use { socket ->
@@ -270,7 +446,7 @@ class PairingClient {
             body = JSONObject().put("deviceId", deviceId)
                 .put("capabilities", JSONArray().put("share.text")
                     .put("notifications.forward").put("transfer.send")
-                    .put("share.receive")),
+                    .put("share.receive").put("transfer.receive")),
         ))
         val reply = read(socket)
         require(reply.kind == "hello" && reply.body.getString("deviceId") == deviceId) {
@@ -302,14 +478,7 @@ class PairingClient {
     }
 
     private fun read(socket: SSLSocket): EnvelopeCodec.Envelope {
-        val decoder = FrameDecoder()
-        val buffer = ByteArray(8192)
-        while (true) {
-            val count = socket.inputStream.read(buffer)
-            check(count >= 0) { "Desktop closed the connection" }
-            val frames = decoder.feed(buffer.copyOf(count))
-            if (frames.isNotEmpty()) return frames.first()
-        }
+        return EnvelopeCodec.readFrame(socket.inputStream)
     }
 
     private class PinnedTrustManager(private val expected: String) : X509TrustManager {

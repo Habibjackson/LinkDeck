@@ -106,6 +106,21 @@ The protocol integration test separately verifies an invalid date is rejected
 and a duplicate imported hash is declined. Remote phone-library browsing,
 large-batch import, and original metadata retention remain future work.
 
+## Desktop-to-phone file transfer
+
+The desktop queued a generated 40-byte text file for the paired Samsung
+device. The updated Android client fetched its device-scoped offer, downloaded
+the bytes into app-private storage, verified SHA-256, and published a copy to
+`Download/LinkDeck` through a pending MediaStore entry after a second hash
+check. The phone acknowledged the queue item only after saving. The desktop
+queue then emptied. ADB verified the saved file SHA-256 matched the source
+(`708e64458e8db4f5c88d5afa1789c91ee76ade0ae071025720d559550d996d4d`).
+The C++ network test covers a resume offset and rejection of another paired
+device's list/ack requests. A 5 GiB physical transfer, interrupted physical
+resume, two concurrent phone downloads, and changed-source behavior remain
+unverified. The phone currently needs storage for a private copy and a
+published copy.
+
 ## HFP gate
 
 The paired-phone preflight above is complete. No real cellular call, HFP

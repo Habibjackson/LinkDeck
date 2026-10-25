@@ -1,0 +1,41 @@
+# Implementation status — 2026-10-25
+
+LinkDeck is a working prototype, not a release build. The first physical
+Android 16 phone and Ubuntu 26.04 GNOME host have completed these paths:
+
+- Explicit QR/TLS enrollment, certificate pinning, revocation, and reconnect
+  after a daemon restart.
+- User-initiated text sharing both directions and selected Android
+  notification forwarding with removal reconciliation.
+- Approved Android-to-Linux file transfer with SHA-256 and conflict-safe names.
+- A selected photo import through Android's system picker into a dated desktop
+  folder, with an indexed local gallery and duplicate-hash rejection.
+- Desktop-to-Android file delivery through a device-scoped queue, private
+  resumable download, SHA-256 verification, pending MediaStore publication,
+  read-back verification, and acknowledgement. One generated file was saved
+  on the phone with matching SHA-256.
+
+Automated Qt tests cover protocol framing, identity, repository state,
+incoming transfer resume, outgoing transfer offset and device isolation,
+notification reconciliation, and daemon lifecycle. Android JVM tests cover
+protocol fixtures and exact frame reads. See `docs/feasibility/hardware.md`
+for the physical test record.
+
+## Remaining Android MVP work, in dependency order
+
+1. Rediscover the desktop after Wi-Fi address changes; test phone reboot,
+   laptop sleep/wake, network handoff, and OEM background restrictions.
+2. Exercise both transfer directions with large files, interruption, disk
+   pressure, and two concurrent jobs on physical devices. Add user-controlled
+   cleanup of abandoned phone-private partials and destination configuration.
+3. Decide whether the Android system picker satisfies the MVP's selected-media
+   browsing journey. If desktop-side remote browsing is required, add a
+   permission-scoped catalog, paged thumbnails, and on-demand originals.
+4. Finish package installation, upgrade migrations, GNOME/KDE tray behavior,
+   accessibility, security fault tests, and dependency license inventory.
+
+Cellular controls remain behind a real HFP audio/control call test. No such
+test has been possible yet. VoIP controls, full SMS, broad-library sync, iOS,
+USB, and mirroring are later conditional phases. iOS work needs a Mac and
+physical iPhone; its ordinary APIs do not provide Android-like cross-app
+notification or call access.

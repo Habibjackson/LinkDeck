@@ -30,6 +30,8 @@ class ServiceClient final : public QObject {
     Q_PROPERTY(QVariantList transfers READ transfers NOTIFY transfersChanged)
     Q_PROPERTY(QString transferInbox READ transferInbox NOTIFY transfersChanged)
     Q_PROPERTY(QVariantList photos READ photos NOTIFY photosChanged)
+    Q_PROPERTY(QVariantList outgoingFiles READ outgoingFiles NOTIFY outgoingFilesChanged)
+    Q_PROPERTY(QString fileStatus READ fileStatus NOTIFY outgoingFilesChanged)
 
 public:
     explicit ServiceClient(QObject *parent = nullptr);
@@ -49,6 +51,8 @@ public:
     QVariantList transfers() const;
     QString transferInbox() const;
     QVariantList photos() const;
+    QVariantList outgoingFiles() const;
+    QString fileStatus() const;
 
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void revokeDevice(const QString &id);
@@ -65,6 +69,8 @@ public:
     Q_INVOKABLE void approveTransfer(const QString &id);
     Q_INVOKABLE void rejectTransfer(const QString &id);
     Q_INVOKABLE void clearTransferHistory();
+    Q_INVOKABLE void chooseFile(const QString &deviceId);
+    Q_INVOKABLE void cancelOutgoingFile(const QString &deviceId, const QString &fileId);
     Q_INVOKABLE void quitAll();
 
 signals:
@@ -76,6 +82,7 @@ signals:
     void notificationRetentionChanged();
     void transfersChanged();
     void photosChanged();
+    void outgoingFilesChanged();
 
 private:
     void setOffline();
@@ -88,6 +95,7 @@ private:
     void fetchNotificationRetention();
     void fetchTransfers();
     void fetchPhotos();
+    void fetchOutgoingFiles();
 
     DeviceListModel m_devices;
     QDBusServiceWatcher m_watcher;
@@ -108,6 +116,8 @@ private:
     QVariantList m_transfers;
     QString m_transferInbox;
     QVariantList m_photos;
+    QVariantList m_outgoingFiles;
+    QString m_fileStatus;
 };
 
 } // namespace linkdeck

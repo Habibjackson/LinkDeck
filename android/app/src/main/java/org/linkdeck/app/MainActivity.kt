@@ -44,6 +44,7 @@ class MainActivity : Activity() {
     private lateinit var notificationApps: LinearLayout
     private lateinit var forwardingToggle: CheckBox
     private lateinit var transferRows: LinearLayout
+    private lateinit var desktopFiles: LinearLayout
     private lateinit var incomingShares: LinearLayout
     private var manualAddress: String? = null
     private val worker = Executors.newFixedThreadPool(2)
@@ -339,6 +340,33 @@ class MainActivity : Activity() {
         })
         transferRows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         column.addView(transferRows)
+        column.addView(TextView(this).apply {
+            text = "Files from desktop"; textSize = 18f
+        })
+        column.addView(Button(this).apply {
+            text = "Check files from desktop"
+            setOnClickListener {
+                if (!localNetworkReady()) return@setOnClickListener
+                val desktop = trustedStore.current()
+                if (desktop == null) {
+                    status.text = "Pair a desktop first"
+                    return@setOnClickListener
+                }
+                status.text = "Checking queued files…"
+                worker.execute {
+                    try {
+                        val files = PairingClient().fetchDesktopFiles(desktop)
+                        runOnUiThread { showDesktopFiles(desktop, files) }
+                    } catch (failure: Exception) {
+                        runOnUiThread {
+                            status.text = "Cannot check desktop files: ${failure.message ?: "network error"}"
+                        }
+                    }
+                }
+            }
+        })
+        desktopFiles = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        column.addView(desktopFiles)
         readPairingLink(intent)
         readSharedIntent(intent)
         if (trustedStore.current() != null && trustedStore.autoConnectEnabled()
@@ -428,6 +456,75 @@ class MainActivity : Activity() {
                 runOnUiThread {
                     progress.text = "${document.fileName}: ${failure.message ?: "transfer failed"}"
                     retry.visibility = Button.VISIBLE
+                }
+            }
+        }
+    }
+
+    @Synchronized private fun savedDesktopFileIds(): MutableSet<String> =
+        getSharedPreferences("saved_desktop_files", MODE_PRIVATE)
+            .getStringSet("ids", emptySet())?.toMutableSet() ?: mutableSetOf()
+
+    @Synchronized private fun markDesktopFileSaved(id: String, saved: Boolean) {
+        val ids = savedDesktopFileIds()
+        if (saved) ids.add(id) else ids.remove(id)
+        require(getSharedPreferences("saved_desktop_files", MODE_PRIVATE).edit()
+            .putStringSet("ids", ids).commit()) { "Cannot persist saved-file state" }
+    }
+
+    private fun showDesktopFiles(desktop: org.linkdeck.app.pairing.TrustedDesktop,
+        files: List<PairingClient.DesktopFile>) {
+        desktopFiles.removeAllViews()
+        status.text = if (files.isEmpty()) "No desktop files are waiting"
+            else "${files.size} desktop file(s) waiting"
+        for (file in files) {
+            val progress = TextView(this).apply {
+                text = "${file.fileName} · ${file.size} bytes"
+                maxLines = 2
+            }
+            val save = Button(this).apply {
+                text = if (savedDesktopFileIds().contains(file.id))
+                    "Confirm saved file" else "Save to Downloads/LinkDeck"
+            }
+            desktopFiles.addView(progress)
+            desktopFiles.addView(save)
+            save.setOnClickListener {
+                save.isEnabled = false
+                worker.execute {
+                    try {
+                        var savedName = file.fileName
+                        if (!savedDesktopFileIds().contains(file.id)) {
+                            val ready = PairingClient().downloadDesktopFile(this, desktop, file) {
+                                received, total ->
+                                runOnUiThread {
+                                    progress.text = "${file.fileName}: $received / $total bytes"
+                                }
+                            }
+                            savedName = PairingClient().publishDesktopFile(this, file, ready)
+                            markDesktopFileSaved(file.id, true)
+                        }
+                        try {
+                            PairingClient().acknowledgeDesktopFile(desktop, file.id)
+                            markDesktopFileSaved(file.id, false)
+                            PairingClient().clearVerifiedDownload(this, file.id)
+                            runOnUiThread {
+                                progress.text = "$savedName saved in Downloads/LinkDeck"
+                                save.visibility = Button.GONE
+                            }
+                        } catch (failure: Exception) {
+                            runOnUiThread {
+                                progress.text = "Saved in Downloads/LinkDeck. Desktop acknowledgement failed: ${failure.message ?: "network error"}"
+                                save.text = "Retry acknowledgement"
+                                save.isEnabled = true
+                            }
+                        }
+                    } catch (failure: Exception) {
+                        runOnUiThread {
+                            progress.text = "${file.fileName}: ${failure.message ?: "download failed"}"
+                            save.text = "Retry save"
+                            save.isEnabled = true
+                        }
+                    }
                 }
             }
         }

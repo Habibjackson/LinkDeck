@@ -17,6 +17,7 @@ Window {
     property bool trayAvailable: false
     property string pendingRevokeId: ""
     property bool pairingOpen: false
+    property bool fileSendOpen: false
     readonly property bool compact: width < 960
     readonly property var sections: [
         { label: qsTr("Home"), symbol: "H" },
@@ -491,7 +492,100 @@ Window {
                             Layout.fillWidth: true
                             Text {
                                 Layout.fillWidth: true
-                                text: qsTr("Incoming files and media")
+                                text: qsTr("Send to phone")
+                                color: Theme.text
+                                font.family: Theme.fontFamily
+                                font.pointSize: 17
+                                font.weight: Font.DemiBold
+                            }
+                            NavButton {
+                                label: root.fileSendOpen ? qsTr("Hide") : qsTr("Choose file")
+                                symbol: root.fileSendOpen ? "−" : "+"
+                                onClicked: root.fileSendOpen = !root.fileSendOpen
+                            }
+                        }
+                        Text {
+                            visible: root.fileSendOpen
+                            Layout.fillWidth: true
+                            text: qsTr("Choose a target phone, then a local file. The phone must open LinkDeck and save it.")
+                            color: Theme.secondaryText
+                            wrapMode: Text.WordWrap
+                        }
+                        ListView {
+                            visible: root.fileSendOpen && Service.deviceCount > 0
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: visible
+                                ? Math.min(Service.deviceCount * 52, 104) : 0
+                            model: Service.devices
+                            clip: true
+                            delegate: RowLayout {
+                                id: sendTarget
+                                required property string deviceId
+                                required property string deviceName
+                                width: ListView.view.width
+                                height: 52
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: sendTarget.deviceName
+                                    textFormat: Text.PlainText
+                                    color: Theme.secondaryText
+                                    elide: Text.ElideRight
+                                }
+                                NavButton {
+                                    label: qsTr("Select file")
+                                    symbol: "→"
+                                    onClicked: Service.chooseFile(sendTarget.deviceId)
+                                }
+                            }
+                        }
+                        Text {
+                            visible: Service.fileStatus.length > 0
+                            Layout.fillWidth: true
+                            text: Service.fileStatus
+                            color: Theme.accent
+                            wrapMode: Text.WordWrap
+                        }
+                        Text {
+                            visible: Service.outgoingFiles.length > 0
+                            text: qsTr("Waiting on phones: %1").arg(
+                                Service.outgoingFiles.length)
+                            color: Theme.secondaryText
+                            font.pointSize: 9
+                        }
+                        ListView {
+                            visible: Service.outgoingFiles.length > 0
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: visible
+                                ? Math.min(Service.outgoingFiles.length * 62, 124) : 0
+                            model: Service.outgoingFiles
+                            clip: true
+                            delegate: RowLayout {
+                                id: outboundDelegate
+                                required property var modelData
+                                width: ListView.view.width
+                                height: 62
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: String(outboundDelegate.modelData.fileName)
+                                        + " · " + String(outboundDelegate.modelData.deviceName)
+                                    textFormat: Text.PlainText
+                                    color: Theme.text
+                                    elide: Text.ElideRight
+                                }
+                                NavButton {
+                                    label: qsTr("Cancel")
+                                    symbol: "×"
+                                    onClicked: Service.cancelOutgoingFile(
+                                        String(outboundDelegate.modelData.deviceId),
+                                        String(outboundDelegate.modelData.id))
+                                }
+                            }
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Text {
+                                Layout.fillWidth: true
+                                text: qsTr("Transfer history")
                                 color: Theme.text
                                 font.family: Theme.fontFamily
                                 font.pointSize: 17
@@ -506,7 +600,7 @@ Window {
                         }
                         Text {
                             Layout.fillWidth: true
-                            text: qsTr("Approved files go to %1; selected media goes to Pictures/LinkDeck by date. Existing files receive a safe new name.")
+                            text: qsTr("Approved incoming files go to %1; selected media goes to Pictures/LinkDeck by date. Existing files receive a safe new name.")
                                 .arg(Service.transferInbox || qsTr("your Downloads folder"))
                             color: Theme.secondaryText
                             textFormat: Text.PlainText
@@ -514,7 +608,7 @@ Window {
                         }
                         Text {
                             visible: Service.transfers.length === 0
-                            text: qsTr("No incoming transfers. Choose files in the Android app to send them here.")
+                            text: qsTr("No transfers yet. Choose files in the Android app or send one from here.")
                             color: Theme.mutedText
                             wrapMode: Text.WordWrap
                             Layout.fillWidth: true
@@ -550,14 +644,20 @@ Window {
                                             elide: Text.ElideRight
                                         }
                                         Text {
-                                            text: transferDelegate.modelData.state === "awaiting_approval"
+                                            text: transferDelegate.modelData.state === "queued"
+                                                ? qsTr("Waiting on phone")
+                                                : transferDelegate.modelData.state === "awaiting_approval"
                                                 ? qsTr("Waiting for your approval")
                                                 : transferDelegate.modelData.state === "completed"
-                                                    ? qsTr("Completed")
+                                                    ? transferDelegate.modelData.direction === "outgoing"
+                                                        ? qsTr("Saved on phone")
+                                                        : qsTr("Completed")
                                                     : transferDelegate.modelData.state === "interrupted"
                                                         ? qsTr("Interrupted — retry on phone")
                                                         : transferDelegate.modelData.state === "declined"
-                                                            ? qsTr("Declined")
+                                                        ? transferDelegate.modelData.direction === "outgoing"
+                                                            ? qsTr("Canceled")
+                                                            : qsTr("Declined")
                                                             : transferDelegate.modelData.state === "failed"
                                                                 ? transferDelegate.modelData.errorCode === "CONFLICT"
                                                                     ? qsTr("Already imported")

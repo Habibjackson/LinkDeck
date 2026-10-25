@@ -8,7 +8,9 @@ revocation, DNS-SD advertisement/discovery, foreground Android reconnection,
 user-initiated text/link sharing in both directions, selected Android notification forwarding,
 and approved Android-to-Linux file sending from the system document picker.
 The Android photo picker can send user-selected images and videos into dated
-desktop import folders; the Photos page shows locally imported media.
+desktop import folders; the Photos page shows locally imported media. The
+desktop can also queue a selected file for a phone to download and save in
+`Downloads/LinkDeck`.
 The desktop stores notification history with an adjustable retention period and
 shows privacy-safe native alerts. The desktop also has a tested safe
 incoming-file receiver with resumable partial files and atomic publication.
@@ -17,8 +19,8 @@ The application is **in development**. Background reconnect works on the
 tested phone and LAN, but boot and network-change behavior need further tests.
 Desktop-to-phone text waits in a per-device queue until the phone app fetches
 it and the user taps Copy. Phone-to-desktop text arrives immediately.
-Linux-to-Android transfer, persistent mobile transfer jobs, remote phone-photo
-browsing,
+Persistent mobile transfer jobs, configurable phone file destinations, remote
+phone-photo browsing,
 notification actions, messaging, and calls are not implemented. The UI hides
 unsupported controls. Cellular call support
 remains gated on a real HFP audio/control test; a connected phone without a
@@ -27,7 +29,7 @@ test call does not pass that gate. iOS requires a Mac and physical iPhone.
 ## Desktop build
 
 The tested host is Ubuntu 26.04 with Qt 6.11.1, GCC 15, and CMake 4.2. The
-minimum Qt version is 6.10. Required development dependencies are Qt Core,
+minimum Qt version is 6.10. Required development dependencies are Qt Concurrent, Core,
 DBus, Network, Qml, Quick, Sql, Test, and Widgets; OpenSSL; QtKeychain;
 libqrencode; and the Qt SQLite plugin. Avahi is used for DNS-SD when available;
 the manual address in the invitation works without it.
@@ -65,11 +67,13 @@ cataloging, and duplicate rejection.
 
 `protocol/v1.md` defines the control envelope. `docs/adr/` records the
 architecture and `docs/feasibility/hardware.md` records physical-device tests.
+`docs/implementation-status.md` lists the remaining MVP gates.
 The physical Samsung SM-M536B completed mutual TLS enrollment and a fresh
 authenticated connection, text sharing, and a selected test notification on
 2026-10-25. An approved 37-byte Android-to-Linux file matched the source
 SHA-256. A generated PNG was also imported without byte changes. It did not
-perform a cellular call.
+perform a cellular call. A generated 40-byte desktop file was saved to the
+phone's Downloads/LinkDeck folder with the same SHA-256 as its source.
 
 LinkDeck's own source is Apache-2.0. Qt, QtKeychain, and libqrencode are
 dynamically linked; packaging must preserve their license notices and meet

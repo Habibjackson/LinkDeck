@@ -13,6 +13,7 @@
 #include <QRegularExpression>
 #include <QUrl>
 #include <QUuid>
+#include <algorithm>
 
 namespace linkdeck {
 
@@ -54,6 +55,10 @@ Service::Service(DeviceRepository *repository, NetworkServer *network, QObject *
         &Service::TransfersChanged);
     connect(m_network, &NetworkServer::importsChanged, this,
         &Service::PhotosChanged);
+    connect(m_network, &NetworkServer::outgoingFilesChanged, this,
+        &Service::OutgoingFilesChanged);
+    connect(m_network, &NetworkServer::outgoingFilesChanged, this,
+        &Service::TransfersChanged);
 }
 
 void Service::setNetworkState(bool ready, const QString &detail)
@@ -257,6 +262,7 @@ QVariantList Service::Transfers() const
             {QStringLiteral("state"), transfer.state},
             {QStringLiteral("destination"), transfer.destination},
             {QStringLiteral("errorCode"), transfer.errorCode},
+            {QStringLiteral("direction"), transfer.direction},
         };
         if (live.contains(transfer.id)) {
             const QVariantMap current = live.take(transfer.id);
@@ -342,12 +348,73 @@ QVariantList Service::Photos() const
     return result;
 }
 
+QString Service::QueueFile(const QString &deviceId, const QString &path,
+    qint64 size, const QString &sha256, qint64 modifiedMs)
+{
+    const QFileInfo info(path);
+    const QString fileName = info.fileName();
+    const QRegularExpression hashPattern(QStringLiteral("^[0-9a-f]{64}$"));
+    if (m_repository->outgoingFiles(deviceId).size() >= 20)
+        return {};
+    bool trusted = false;
+    for (const Device &device : m_repository->devices()) {
+        if (device.id == deviceId) {
+            trusted = true;
+            break;
+        }
+    }
+    if (!trusted || !info.isFile() || info.isSymLink() || !info.isReadable()
+        || info.canonicalFilePath() != path || info.size() != size
+        || size < 0 || size > 100000000000LL
+        || info.lastModified().toMSecsSinceEpoch() != modifiedMs
+        || !hashPattern.match(sha256).hasMatch()
+        || fileName.isEmpty() || fileName == QLatin1String(".")
+        || fileName == QLatin1String("..") || fileName.contains(QLatin1Char('\\'))
+        || fileName.toUtf8().size() > 240
+        || std::any_of(fileName.cbegin(), fileName.cend(), [](QChar ch) {
+            return !ch.isPrint();
+        }))
+        return {};
+    const QString id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    if (!m_repository->queueOutgoingFile({id, deviceId, path,
+            fileName, size, sha256, modifiedMs, {}}))
+        return {};
+    emit OutgoingFilesChanged();
+    emit TransfersChanged();
+    return id;
+}
+
+QVariantList Service::OutgoingFiles() const
+{
+    QVariantList result;
+    for (const Device &device : m_repository->devices()) {
+        for (const OutgoingFile &file : m_repository->outgoingFiles(device.id)) {
+            result.append(QVariantMap{
+                {QStringLiteral("id"), file.id},
+                {QStringLiteral("deviceId"), file.deviceId},
+                {QStringLiteral("deviceName"), device.name},
+                {QStringLiteral("fileName"), file.fileName},
+                {QStringLiteral("size"), file.size},
+                {QStringLiteral("createdAt"), file.createdAt},
+            });
+        }
+    }
+    return result;
+}
+
+bool Service::CancelOutgoingFile(const QString &deviceId, const QString &fileId)
+{
+    return m_network->cancelOutgoingFile(deviceId, fileId);
+}
+
 bool Service::RevokeDevice(const QString &id)
 {
     if (!m_repository->revokeDevice(id))
         return false;
     m_network->disconnectDevice(id);
     emit DevicesChanged();
+    emit OutgoingFilesChanged();
+    emit TransfersChanged();
     return true;
 }
 

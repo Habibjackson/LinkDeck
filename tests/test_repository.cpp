@@ -4,6 +4,7 @@
 #include <QFile>
 #include <QTemporaryDir>
 #include <QTest>
+#include <algorithm>
 
 using namespace linkdeck;
 
@@ -17,6 +18,7 @@ private slots:
     void transferReceiptsBlockCompletedReplay();
     void outgoingSharesAreDeviceScoped();
     void importedMediaDeduplicatesExistingBytes();
+    void outgoingFilesAreDeviceScoped();
 };
 
 void RepositoryTest::addsAndRevokesDevice()
@@ -152,6 +154,42 @@ void RepositoryTest::importedMediaDeduplicatesExistingBytes()
     QCOMPARE(repository.imports().first().sha256, hash);
     QVERIFY(QFile::remove(path));
     QVERIFY(!repository.hasImportedHash(hash));
+}
+
+void RepositoryTest::outgoingFilesAreDeviceScoped()
+{
+    DeviceRepository repository(QStringLiteral(":memory:"));
+    QVERIFY(repository.isOpen());
+    QVERIFY(repository.addDevice({QStringLiteral("a"), QStringLiteral("Phone A"),
+        QStringLiteral("android"), QStringLiteral("pin-a"), {}}));
+    QVERIFY(repository.addDevice({QStringLiteral("b"), QStringLiteral("Phone B"),
+        QStringLiteral("android"), QStringLiteral("pin-b"), {}}));
+    const OutgoingFile file{QStringLiteral("file-1"), QStringLiteral("a"),
+        QStringLiteral("/tmp/sample.txt"), QStringLiteral("sample.txt"), 8,
+        QString(64, QLatin1Char('a')), 1234, {}};
+    QVERIFY(repository.queueOutgoingFile(file));
+    QCOMPARE(repository.transfers().first().state, QStringLiteral("queued"));
+    QCOMPARE(repository.transfers().first().direction, QStringLiteral("outgoing"));
+    QCOMPARE(repository.outgoingFiles(QStringLiteral("a")).size(), 1);
+    QVERIFY(repository.outgoingFiles(QStringLiteral("b")).isEmpty());
+    QVERIFY(!repository.outgoingFile(QStringLiteral("b"), file.id).has_value());
+    QVERIFY(!repository.removeOutgoingFile(QStringLiteral("b"), file.id));
+    QVERIFY(repository.outgoingFile(QStringLiteral("a"), file.id).has_value());
+    QVERIFY(repository.removeOutgoingFile(QStringLiteral("a"), file.id));
+    QCOMPARE(repository.transfers().first().state, QStringLiteral("completed"));
+    QCOMPARE(repository.transfers().first().confirmedBytes, file.size);
+    OutgoingFile canceled = file;
+    canceled.id = QStringLiteral("file-2");
+    QVERIFY(repository.queueOutgoingFile(canceled));
+    QVERIFY(repository.removeOutgoingFile(QStringLiteral("a"), canceled.id,
+        QStringLiteral("declined")));
+    const auto history = repository.transfers();
+    QVERIFY(std::any_of(history.begin(), history.end(), [&canceled](const TransferRecord &record) {
+        return record.id == canceled.id && record.state == QLatin1String("declined");
+    }));
+    QVERIFY(repository.revokeDevice(QStringLiteral("a")));
+    QVERIFY(repository.outgoingFiles(QStringLiteral("a")).isEmpty());
+    QVERIFY(repository.transfers().isEmpty());
 }
 
 QTEST_MAIN(RepositoryTest)

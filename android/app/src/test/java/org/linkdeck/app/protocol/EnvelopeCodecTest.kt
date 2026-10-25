@@ -5,6 +5,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Test
 import java.util.UUID
+import java.io.ByteArrayInputStream
 
 class EnvelopeCodecTest {
     @Test fun fragmentedAndCombinedFrames() {
@@ -39,5 +40,14 @@ class EnvelopeCodecTest {
             val decoded = EnvelopeCodec.decode(resource.use { it.readBytes() })
             assertEquals(1, decoded.major)
         }
+    }
+
+    @Test fun exactReadLeavesTransferBytesAvailable() {
+        val frame = EnvelopeCodec.encode(EnvelopeCodec.Envelope(kind = "response",
+            id = UUID.randomUUID().toString(), requestId = UUID.randomUUID().toString()))
+        val rawBytes = byteArrayOf(0, 1, 2, 3, 4)
+        val stream = ByteArrayInputStream(frame + rawBytes)
+        assertEquals("response", EnvelopeCodec.readFrame(stream).kind)
+        assertEquals(rawBytes.toList(), stream.readBytes().toList())
     }
 }

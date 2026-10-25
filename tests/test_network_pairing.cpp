@@ -15,7 +15,9 @@
 #include <QTest>
 #include <QTemporaryDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QUuid>
+#include <QtEndian>
 
 #include <memory>
 
@@ -28,6 +30,7 @@ private slots:
     void pairsOnlyAfterDesktopApprovalAndRevokes();
     void rejectsIncorrectToken();
     void importsAuthorizedMediaAndRejectsDuplicate();
+    void outgoingFileIsDeviceScopedAndStreamsFromOffset();
     void shutsDownWithLiveConnection();
 };
 
@@ -433,6 +436,166 @@ void NetworkPairingTest::importsAuthorizedMediaAndRejectsDuplicate()
         QStringLiteral("CONFLICT"));
     QVERIFY(server.transfers().isEmpty());
     QCOMPARE(repository.imports().size(), 1);
+}
+
+void NetworkPairingTest::outgoingFileIsDeviceScopedAndStreamsFromOffset()
+{
+    DeviceRepository repository(QStringLiteral(":memory:"));
+    QVERIFY(repository.isOpen());
+    QString error;
+    const auto desktop = generateDesktopIdentity(&error);
+    const auto phoneA = generateDesktopIdentity(&error);
+    const auto phoneB = generateDesktopIdentity(&error);
+    QVERIFY(desktop.has_value());
+    QVERIFY(phoneA.has_value());
+    QVERIFY(phoneB.has_value());
+    const QString idA = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    const QString idB = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    QVERIFY(repository.addDevice({idA, QStringLiteral("Phone A"),
+        QStringLiteral("android"), phoneA->certificateSha256, {}}));
+    QVERIFY(repository.addDevice({idB, QStringLiteral("Phone B"),
+        QStringLiteral("android"), phoneB->certificateSha256, {}}));
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QByteArray bytes("Desktop to phone verified bytes\n");
+    const QString path = directory.filePath(QStringLiteral("sample.txt"));
+    QFile source(path);
+    QVERIFY(source.open(QIODevice::WriteOnly));
+    QCOMPARE(source.write(bytes), bytes.size());
+    source.close();
+    const QString sha256 = QString::fromLatin1(QCryptographicHash::hash(bytes,
+        QCryptographicHash::Sha256).toHex());
+    const QString fileId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    QVERIFY(repository.queueOutgoingFile({fileId, idA, path,
+        QStringLiteral("sample.txt"), bytes.size(), sha256,
+        QFileInfo(path).lastModified().toMSecsSinceEpoch(), {}}));
+    NetworkServer server(&repository);
+    QVERIFY2(server.start(*desktop, &error, 0), qPrintable(error));
+
+    QSslSocket a;
+    configureClient(a, *phoneA);
+    a.connectToHostEncrypted(QStringLiteral("127.0.0.1"), server.port());
+    QTRY_VERIFY_WITH_TIMEOUT(a.isEncrypted(), 5000);
+    protocol::Envelope hello;
+    hello.kind = QStringLiteral("hello");
+    hello.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    hello.body = {{QStringLiteral("deviceId"), idA},
+        {QStringLiteral("capabilities"), QJsonArray{
+            QStringLiteral("transfer.receive")}}};
+    a.write(protocol::encodeFrame(hello));
+    QTRY_VERIFY_WITH_TIMEOUT(a.bytesAvailable() > 0, 3000);
+    protocol::FrameDecoder decoderA;
+    QVector<protocol::Envelope> frames;
+    QVERIFY(decoderA.feed(a.readAll(), &frames, &error));
+    QCOMPARE(frames.front().kind, QStringLiteral("hello"));
+
+    QSslSocket b;
+    configureClient(b, *phoneB);
+    b.connectToHostEncrypted(QStringLiteral("127.0.0.1"), server.port());
+    QTRY_VERIFY_WITH_TIMEOUT(b.isEncrypted(), 5000);
+    hello.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    hello.body.insert(QStringLiteral("deviceId"), idB);
+    b.write(protocol::encodeFrame(hello));
+    QTRY_VERIFY_WITH_TIMEOUT(b.bytesAvailable() > 0, 3000);
+    protocol::FrameDecoder decoderB;
+    frames.clear();
+    QVERIFY(decoderB.feed(b.readAll(), &frames, &error));
+    QCOMPARE(frames.front().kind, QStringLiteral("hello"));
+    protocol::Envelope list;
+    list.kind = QStringLiteral("request");
+    list.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    list.operation = QStringLiteral("transfer.outgoing.list");
+    b.write(protocol::encodeFrame(list));
+    QTRY_VERIFY_WITH_TIMEOUT(b.bytesAvailable() > 0, 3000);
+    frames.clear();
+    QVERIFY(decoderB.feed(b.readAll(), &frames, &error));
+    QCOMPARE(frames.front().body.value(QStringLiteral("items")).toArray().size(), 0);
+    list.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    a.write(protocol::encodeFrame(list));
+    QTRY_VERIFY_WITH_TIMEOUT(a.bytesAvailable() > 0, 3000);
+    frames.clear();
+    QVERIFY(decoderA.feed(a.readAll(), &frames, &error));
+    const QJsonArray items = frames.front().body.value(QStringLiteral("items")).toArray();
+    QCOMPARE(items.size(), 1);
+    QCOMPARE(items.at(0).toObject().value(QStringLiteral("id")).toString(), fileId);
+
+    protocol::Envelope get;
+    get.kind = QStringLiteral("request");
+    get.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    get.operation = QStringLiteral("transfer.outgoing.get");
+    get.body = {{QStringLiteral("fileId"), fileId},
+        {QStringLiteral("offset"), 5}};
+    a.write(protocol::encodeFrame(get));
+    QTRY_VERIFY_WITH_TIMEOUT(a.bytesAvailable() >= 4, 3000);
+    const QByteArray header = a.read(4);
+    QCOMPARE(header.size(), 4);
+    const quint32 length = qFromBigEndian<quint32>(
+        reinterpret_cast<const uchar *>(header.constData()));
+    QVERIFY(length > 0 && length <= protocol::MaxControlBytes);
+    QTRY_VERIFY_WITH_TIMEOUT(a.bytesAvailable() >= length, 3000);
+    const auto response = protocol::decodePayload(a.read(length));
+    QVERIFY2(response.envelope.has_value(), qPrintable(response.error));
+    QCOMPARE(response.envelope->kind, QStringLiteral("response"));
+    QCOMPARE(response.envelope->requestId, get.id);
+    QCOMPARE(response.envelope->body.value(QStringLiteral("sha256")).toString(), sha256);
+    QCOMPARE(response.envelope->body.value(QStringLiteral("offset")).toInt(), 5);
+    QTRY_VERIFY_WITH_TIMEOUT(a.bytesAvailable() >= bytes.size() - 5, 3000);
+    QCOMPARE(a.read(bytes.size() - 5), bytes.mid(5));
+    QTRY_VERIFY_WITH_TIMEOUT(a.state() == QAbstractSocket::UnconnectedState, 3000);
+
+    protocol::Envelope ack;
+    ack.kind = QStringLiteral("request");
+    ack.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    ack.operation = QStringLiteral("transfer.outgoing.ack");
+    ack.body = {{QStringLiteral("fileId"), fileId}};
+    b.write(protocol::encodeFrame(ack));
+    QTRY_VERIFY_WITH_TIMEOUT(b.bytesAvailable() > 0, 3000);
+    frames.clear();
+    QVERIFY(decoderB.feed(b.readAll(), &frames, &error));
+    QCOMPARE(frames.front().kind, QStringLiteral("error"));
+    QVERIFY(repository.outgoingFile(idA, fileId).has_value());
+
+    QSslSocket aAgain;
+    configureClient(aAgain, *phoneA);
+    aAgain.connectToHostEncrypted(QStringLiteral("127.0.0.1"), server.port());
+    QTRY_VERIFY_WITH_TIMEOUT(aAgain.isEncrypted(), 5000);
+    hello.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    hello.body.insert(QStringLiteral("deviceId"), idA);
+    aAgain.write(protocol::encodeFrame(hello));
+    QTRY_VERIFY_WITH_TIMEOUT(aAgain.bytesAvailable() > 0, 3000);
+    protocol::FrameDecoder decoderAgain;
+    frames.clear();
+    QVERIFY(decoderAgain.feed(aAgain.readAll(), &frames, &error));
+    QCOMPARE(frames.front().kind, QStringLiteral("hello"));
+    ack.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    aAgain.write(protocol::encodeFrame(ack));
+    QTRY_VERIFY_WITH_TIMEOUT(aAgain.bytesAvailable() > 0, 3000);
+    frames.clear();
+    QVERIFY(decoderAgain.feed(aAgain.readAll(), &frames, &error));
+    QCOMPARE(frames.front().kind, QStringLiteral("response"));
+    QVERIFY(!repository.outgoingFile(idA, fileId).has_value());
+    QCOMPARE(repository.transfers().first().state, QStringLiteral("completed"));
+
+    const QString changedId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    QVERIFY(repository.queueOutgoingFile({changedId, idA, path,
+        QStringLiteral("sample.txt"), bytes.size(), sha256,
+        QFileInfo(path).lastModified().toMSecsSinceEpoch(), {}}));
+    QFile changed(path);
+    QVERIFY(changed.open(QIODevice::ReadWrite | QIODevice::Truncate));
+    QCOMPARE(changed.write(QByteArray(bytes.size(), 'x')), bytes.size());
+    QVERIFY(changed.setFileTime(QDateTime::currentDateTimeUtc().addSecs(60),
+        QFileDevice::FileModificationTime));
+    changed.close();
+    get.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    get.body.insert(QStringLiteral("fileId"), changedId);
+    get.body.insert(QStringLiteral("offset"), 0);
+    aAgain.write(protocol::encodeFrame(get));
+    QTRY_VERIFY_WITH_TIMEOUT(aAgain.bytesAvailable() > 0, 3000);
+    frames.clear();
+    QVERIFY(decoderAgain.feed(aAgain.readAll(), &frames, &error));
+    QCOMPARE(frames.front().kind, QStringLiteral("error"));
+    QCOMPARE(frames.front().body.value(QStringLiteral("code")).toString(),
+        QStringLiteral("CONFLICT"));
 }
 
 void NetworkPairingTest::shutsDownWithLiveConnection()
