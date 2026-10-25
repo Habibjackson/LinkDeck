@@ -17,6 +17,7 @@ import org.linkdeck.app.discovery.DesktopDiscovery
 import org.linkdeck.app.notifications.NotificationBridge
 import org.linkdeck.app.notifications.NotificationEvent
 import org.linkdeck.app.pairing.PairingClient
+import org.linkdeck.app.pairing.SelectedMediaCatalog
 import org.linkdeck.app.pairing.TrustedDesktop
 import org.linkdeck.app.pairing.TrustedDesktopStore
 import java.util.concurrent.Executors
@@ -76,6 +77,13 @@ class DesktopConnectionService : Service() {
                     socket = connected
                     delaySeconds = 2
                     updateNotification("Connected to desktop")
+                    synchronized(SelectedMediaCatalog.syncLock) {
+                        val catalog = SelectedMediaCatalog(this)
+                        if (catalog.pendingDesktopClear()) {
+                            client.clearSelectedMedia(connected)
+                            catalog.markDesktopCleared()
+                        }
+                    }
                     NotificationBridge.captureSnapshot()?.let {
                         client.sendNotificationSnapshot(connected, it)
                     }

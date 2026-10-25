@@ -112,6 +112,12 @@ bool DeviceRepository::initialize()
         "asset_id TEXT NOT NULL, mime TEXT, size INTEGER, modified_at TEXT, "
         "PRIMARY KEY(device_id, asset_id))")))
         return false;
+    if (!execute(QStringLiteral("CREATE TABLE IF NOT EXISTS selected_media ("
+        "device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE, "
+        "asset_id TEXT NOT NULL, file_name TEXT NOT NULL, mime TEXT NOT NULL, "
+        "size INTEGER NOT NULL, capture_date TEXT, thumbnail_jpeg BLOB NOT NULL, "
+        "updated_at TEXT NOT NULL, PRIMARY KEY(device_id, asset_id))")))
+        return false;
     if (!execute(QStringLiteral("CREATE TABLE IF NOT EXISTS imports ("
         "device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE, "
         "asset_id TEXT NOT NULL, sha256 TEXT NOT NULL, path TEXT NOT NULL, "
@@ -844,6 +850,97 @@ QList<ImportedMedia> DeviceRepository::imports(int limit) const
             query.value(4).toString()});
     }
     return result;
+}
+
+bool DeviceRepository::upsertSelectedMedia(const SelectedMedia &media)
+{
+    if (!m_database.isOpen() || media.deviceId.isEmpty() || media.assetId.isEmpty()
+        || media.fileName.isEmpty() || media.mime.isEmpty() || media.size < 0
+        || media.thumbnailJpeg.size() > 32768)
+        return false;
+    QSqlQuery query(m_database);
+    query.prepare(QStringLiteral("INSERT INTO selected_media "
+        "(device_id, asset_id, file_name, mime, size, capture_date, "
+        "thumbnail_jpeg, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, "
+        "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) "
+        "ON CONFLICT(device_id, asset_id) DO UPDATE SET "
+        "file_name = excluded.file_name, mime = excluded.mime, size = excluded.size, "
+        "capture_date = excluded.capture_date, thumbnail_jpeg = excluded.thumbnail_jpeg, "
+        "updated_at = excluded.updated_at"));
+    query.addBindValue(media.deviceId);
+    query.addBindValue(media.assetId);
+    query.addBindValue(media.fileName);
+    query.addBindValue(media.mime);
+    query.addBindValue(media.size);
+    query.addBindValue(media.captureDate);
+    query.addBindValue(media.thumbnailJpeg);
+    if (query.exec())
+        return true;
+    m_error = query.lastError().text();
+    return false;
+}
+
+QList<SelectedMedia> DeviceRepository::selectedMedia(int offset, int limit) const
+{
+    QList<SelectedMedia> result;
+    if (!m_database.isOpen() || offset < 0 || limit < 1 || limit > 50)
+        return result;
+    QSqlQuery query(m_database);
+    query.prepare(QStringLiteral("SELECT device_id, asset_id, file_name, mime, size, "
+        "COALESCE(capture_date, ''), thumbnail_jpeg, updated_at "
+        "FROM selected_media ORDER BY updated_at DESC, asset_id LIMIT ? OFFSET ?"));
+    query.addBindValue(limit);
+    query.addBindValue(offset);
+    if (!query.exec())
+        return result;
+    while (query.next()) {
+        result.append({query.value(0).toString(), query.value(1).toString(),
+            query.value(2).toString(), query.value(3).toString(),
+            query.value(4).toLongLong(), query.value(5).toString(),
+            query.value(6).toByteArray(), query.value(7).toString()});
+    }
+    return result;
+}
+
+int DeviceRepository::selectedMediaCount(const QString &deviceId) const
+{
+    if (!m_database.isOpen() || deviceId.isEmpty())
+        return 0;
+    QSqlQuery query(m_database);
+    query.prepare(QStringLiteral("SELECT COUNT(*) FROM selected_media WHERE device_id = ?"));
+    query.addBindValue(deviceId);
+    return query.exec() && query.next() ? query.value(0).toInt() : 0;
+}
+
+bool DeviceRepository::hasSelectedMedia(const QString &deviceId,
+    const QString &assetId) const
+{
+    if (!m_database.isOpen() || deviceId.isEmpty() || assetId.isEmpty())
+        return false;
+    QSqlQuery query(m_database);
+    query.prepare(QStringLiteral("SELECT 1 FROM selected_media "
+        "WHERE device_id = ? AND asset_id = ?"));
+    query.addBindValue(deviceId);
+    query.addBindValue(assetId);
+    return query.exec() && query.next();
+}
+
+bool DeviceRepository::clearSelectedMedia(const QString &deviceId)
+{
+    if (!m_database.isOpen() || deviceId.isEmpty())
+        return false;
+    QSqlQuery query(m_database);
+    query.prepare(QStringLiteral("DELETE FROM selected_media WHERE device_id = ?"));
+    query.addBindValue(deviceId);
+    if (query.exec())
+        return true;
+    m_error = query.lastError().text();
+    return false;
+}
+
+bool DeviceRepository::clearAllSelectedMedia()
+{
+    return execute(QStringLiteral("DELETE FROM selected_media"));
 }
 
 } // namespace linkdeck

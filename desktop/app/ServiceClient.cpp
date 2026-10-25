@@ -34,6 +34,10 @@ ServiceClient::ServiceClient(QObject *parent)
                 refresh();
         });
     connect(&m_timer, &QTimer::timeout, this, &ServiceClient::refresh);
+    QDBusConnection::sessionBus().connect(QString::fromLatin1(ServiceName),
+        QString::fromLatin1(ObjectPath), QString::fromLatin1(ServiceName),
+        QStringLiteral("SelectedMediaChanged"), this,
+        SLOT(onSelectedMediaChanged()));
     m_invitationTimer.setSingleShot(true);
     connect(&m_invitationTimer, &QTimer::timeout, this, [this]() {
         m_invitation.clear();
@@ -61,6 +65,8 @@ QVariantList ServiceClient::transfers() const { return m_transfers; }
 QString ServiceClient::transferInbox() const { return m_transferInbox; }
 QString ServiceClient::inboxStatus() const { return m_inboxStatus; }
 QVariantList ServiceClient::photos() const { return m_photos; }
+QVariantList ServiceClient::selectedMedia() const { return m_selectedMedia; }
+bool ServiceClient::selectedMediaHasMore() const { return m_selectedMediaHasMore; }
 QVariantList ServiceClient::outgoingFiles() const { return m_outgoingFiles; }
 QString ServiceClient::fileStatus() const { return m_fileStatus; }
 
@@ -82,6 +88,10 @@ void ServiceClient::setOffline()
     m_transferInbox.clear();
     m_inboxStatus.clear();
     m_photos.clear();
+    m_selectedMedia.clear();
+    m_selectedMediaHasMore = false;
+    m_selectedMediaLoading = false;
+    m_selectedMediaRefreshPending = false;
     m_outgoingFiles.clear();
     m_fileStatus.clear();
     emit stateChanged();
@@ -91,6 +101,7 @@ void ServiceClient::setOffline()
     emit notificationsChanged();
     emit transfersChanged();
     emit photosChanged();
+    emit selectedMediaChanged();
     emit outgoingFilesChanged();
 }
 
@@ -105,6 +116,8 @@ void ServiceClient::refresh()
     fetchNotificationRetention();
     fetchTransfers();
     fetchPhotos();
+    if (m_selectedMedia.isEmpty() && !m_selectedMediaLoading)
+        loadMoreSelectedMedia();
     fetchOutgoingFiles();
 }
 
@@ -230,6 +243,71 @@ void ServiceClient::fetchPhotos()
             emit photosChanged();
         }
     });
+}
+
+void ServiceClient::refreshSelectedMedia()
+{
+    if (m_selectedMediaLoading) {
+        m_selectedMediaRefreshPending = true;
+        return;
+    }
+    m_selectedMedia.clear();
+    m_selectedMediaHasMore = false;
+    emit selectedMediaChanged();
+    loadMoreSelectedMedia();
+}
+
+void ServiceClient::onSelectedMediaChanged()
+{
+    refreshSelectedMedia();
+}
+
+void ServiceClient::clearSelectedMedia()
+{
+    if (!m_available)
+        return;
+    QDBusInterface service(QString::fromLatin1(ServiceName), QString::fromLatin1(ObjectPath),
+        QString::fromLatin1(ServiceName), QDBusConnection::sessionBus());
+    auto *watcher = new QDBusPendingCallWatcher(
+        service.asyncCall(QStringLiteral("ClearSelectedMedia")), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this,
+        [this, watcher]() {
+            QDBusPendingReply<bool> reply = *watcher;
+            watcher->deleteLater();
+            if (!reply.isError() && reply.value())
+                refreshSelectedMedia();
+        });
+}
+
+void ServiceClient::loadMoreSelectedMedia()
+{
+    if (!m_available || m_selectedMediaLoading || m_selectedMedia.size() >= 500)
+        return;
+    m_selectedMediaLoading = true;
+    const int offset = m_selectedMedia.size();
+    QDBusInterface service(QString::fromLatin1(ServiceName), QString::fromLatin1(ObjectPath),
+        QString::fromLatin1(ServiceName), QDBusConnection::sessionBus());
+    auto *watcher = new QDBusPendingCallWatcher(service.asyncCall(
+        QStringLiteral("SelectedMediaPage"), offset, 50), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this,
+        [this, watcher, offset]() {
+            QDBusPendingReply<QVariantList> reply = *watcher;
+            watcher->deleteLater();
+            m_selectedMediaLoading = false;
+            if (m_selectedMediaRefreshPending) {
+                m_selectedMediaRefreshPending = false;
+                refreshSelectedMedia();
+                return;
+            }
+            if (!m_available)
+                return;
+            if (reply.isError() || offset != m_selectedMedia.size())
+                return;
+            m_selectedMedia.append(reply.value());
+            m_selectedMediaHasMore = reply.value().size() == 50
+                && m_selectedMedia.size() < 500;
+            emit selectedMediaChanged();
+        });
 }
 
 void ServiceClient::fetchOutgoingShares()

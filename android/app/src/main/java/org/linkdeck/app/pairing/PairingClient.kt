@@ -35,6 +35,28 @@ class PairingClient {
     data class DesktopFile(val id: String, val fileName: String,
         val size: Long, val sha256: String)
 
+    fun uploadSelectedMedia(desktop: TrustedDesktop,
+        item: SelectedMediaCatalog.Item, thumbnailJpeg: ByteArray) {
+        require(thumbnailJpeg.size <= 32768)
+        openSession(desktop).use { socket ->
+            request(socket, "media.catalog.upsert", JSONObject()
+                .put("assetId", item.id)
+                .put("fileName", item.fileName)
+                .put("mime", item.mime)
+                .put("size", item.size)
+                .put("captureDate", item.captureDate)
+                .put("thumbnailJpeg", Base64.getEncoder().encodeToString(thumbnailJpeg)))
+        }
+    }
+
+    fun clearSelectedMedia(desktop: TrustedDesktop) {
+        openSession(desktop).use(::clearSelectedMedia)
+    }
+
+    fun clearSelectedMedia(socket: SSLSocket) {
+        request(socket, "media.catalog.clear", JSONObject())
+    }
+
     fun fetchDesktopFiles(desktop: TrustedDesktop): List<DesktopFile> {
         return openSession(desktop).use { socket ->
             val items = request(socket, "transfer.outgoing.list", JSONObject())
@@ -453,7 +475,8 @@ class PairingClient {
             body = JSONObject().put("deviceId", deviceId)
                 .put("capabilities", JSONArray().put("share.text")
                     .put("notifications.forward").put("transfer.send")
-                    .put("share.receive").put("transfer.receive")),
+                    .put("share.receive").put("transfer.receive")
+                    .put("media.selected")),
         ))
         val reply = read(socket)
         require(reply.kind == "hello" && reply.body.getString("deviceId") == deviceId) {

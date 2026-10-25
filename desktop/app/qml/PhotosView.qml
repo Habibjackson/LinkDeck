@@ -11,6 +11,115 @@ Item {
         anchors.fill: parent
         spacing: Theme.space2
 
+        RowLayout {
+            Layout.fillWidth: true
+            Text {
+                Layout.fillWidth: true
+                text: qsTr("Selected phone media")
+                color: Theme.text
+                font.family: Theme.fontFamily
+                font.pointSize: 17
+                font.weight: Font.DemiBold
+            }
+            NavButton {
+                label: qsTr("Refresh")
+                symbol: "↻"
+                onClicked: Service.refreshSelectedMedia()
+            }
+            NavButton {
+                label: qsTr("Clear desktop catalog")
+                symbol: "×"
+                onClicked: Service.clearSelectedMedia()
+            }
+        }
+        Text {
+            Layout.fillWidth: true
+            text: qsTr("Choose photos for browsing in the Android app. Only selected items and small previews appear here; originals stay on the phone until you import them.")
+            color: Theme.secondaryText
+            wrapMode: Text.WordWrap
+            textFormat: Text.PlainText
+        }
+        Text {
+            visible: Service.selectedMedia.length === 0
+            Layout.fillWidth: true
+            text: qsTr("No phone media selected for browsing yet.")
+            color: Theme.mutedText
+        }
+        ListView {
+            Layout.fillWidth: true
+            Layout.preferredHeight: Math.min(228, contentHeight)
+            visible: Service.selectedMedia.length > 0
+            model: Service.selectedMedia
+            spacing: Theme.space1
+            clip: true
+            reuseItems: true
+            delegate: Rectangle {
+                id: selectedDelegate
+                required property var modelData
+                width: ListView.view.width
+                height: 72
+                radius: Theme.radius
+                color: Theme.surfaceRaised
+                Accessible.name: qsTr("%1 on %2").arg(
+                    String(modelData.fileName), String(modelData.deviceName))
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.margins: Theme.space1
+                    spacing: Theme.space2
+                    Rectangle {
+                        Layout.preferredWidth: 72
+                        Layout.fillHeight: true
+                        radius: 6
+                        color: Theme.surface
+                        clip: true
+                        Image {
+                            anchors.fill: parent
+                            source: String(selectedDelegate.modelData.thumbnailUrl || "")
+                            sourceSize.width: 160
+                            sourceSize.height: 160
+                            asynchronous: true
+                            fillMode: Image.PreserveAspectCrop
+                        }
+                        Text {
+                            anchors.centerIn: parent
+                            visible: !selectedDelegate.modelData.thumbnailUrl
+                            text: selectedDelegate.modelData.isVideo ? qsTr("VIDEO")
+                                : qsTr("PHOTO")
+                            color: Theme.accent
+                            font.pointSize: 8
+                        }
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Text {
+                            Layout.fillWidth: true
+                            text: String(selectedDelegate.modelData.fileName)
+                            textFormat: Text.PlainText
+                            color: Theme.text
+                            elide: Text.ElideRight
+                            font.weight: Font.DemiBold
+                        }
+                        Text {
+                            text: qsTr("%1 · %2 bytes · %3").arg(
+                                String(selectedDelegate.modelData.deviceName),
+                                String(selectedDelegate.modelData.size),
+                                String(selectedDelegate.modelData.captureDate))
+                            textFormat: Text.PlainText
+                            color: Theme.secondaryText
+                            font.pointSize: 8
+                        }
+                    }
+                }
+            }
+        }
+        NavButton {
+            visible: Service.selectedMediaHasMore
+            label: qsTr("Load more")
+            symbol: "↓"
+            onClicked: Service.loadMoreSelectedMedia()
+        }
+
         Text {
             text: qsTr("Imported photos and videos")
             color: Theme.text

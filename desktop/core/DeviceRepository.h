@@ -79,6 +79,17 @@ struct ImportedMedia {
     QString importedAt;
 };
 
+struct SelectedMedia {
+    QString deviceId;
+    QString assetId;
+    QString fileName;
+    QString mime;
+    qint64 size = 0;
+    QString captureDate;
+    QByteArray thumbnailJpeg;
+    QString updatedAt;
+};
+
 enum class TransferOfferResult { Error, Accepted, AlreadyCompleted, Conflict };
 
 class DeviceRepository final {
@@ -130,6 +141,12 @@ public:
     bool hasImportedHash(const QString &sha256) const;
     bool recordImport(const ImportedMedia &media);
     QList<ImportedMedia> imports(int limit = 100) const;
+    bool upsertSelectedMedia(const SelectedMedia &media);
+    QList<SelectedMedia> selectedMedia(int offset, int limit) const;
+    int selectedMediaCount(const QString &deviceId) const;
+    bool hasSelectedMedia(const QString &deviceId, const QString &assetId) const;
+    bool clearSelectedMedia(const QString &deviceId);
+    bool clearAllSelectedMedia();
 
 private:
     bool initialize();

@@ -7,7 +7,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
-find_package(Qt6 6.10 REQUIRED COMPONENTS Concurrent Core DBus Network Qml Quick Sql Test Widgets)
+find_package(Qt6 6.10 REQUIRED COMPONENTS Concurrent Core DBus Gui Network Qml Quick Sql Test Widgets)
 find_package(OpenSSL REQUIRED)
 qt_standard_project_setup(REQUIRES 6.10)
 

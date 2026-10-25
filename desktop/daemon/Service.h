@@ -39,6 +39,8 @@ public slots:
     void RejectTransfer(const QString &transferId);
     bool ClearTransferHistory();
     QVariantList Photos() const;
+    QVariantList SelectedMediaPage(int offset, int limit) const;
+    bool ClearSelectedMedia();
     QString QueueFile(const QString &deviceId, const QString &path,
         qint64 size, const QString &sha256, qint64 modifiedMs);
     QVariantList OutgoingFiles() const;
@@ -60,6 +62,7 @@ signals:
     void NotificationRetentionChanged();
     void TransfersChanged();
     void PhotosChanged();
+    void SelectedMediaChanged();
     void OutgoingFilesChanged();
 
 private:

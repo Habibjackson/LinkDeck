@@ -1,6 +1,7 @@
 #include "NetworkServer.h"
 
 #include <QCryptographicHash>
+#include <QBuffer>
 #include <QDate>
 #include <QDir>
 #include <QFile>
@@ -8,6 +9,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QImageReader>
 #include <QNetworkInterface>
 #include <QRegularExpression>
 #include <QSslCertificate>
@@ -550,6 +552,91 @@ void NetworkServer::handleFrame(QSslSocket *socket, const protocol::Envelope &fr
         response.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
         response.requestId = frame.id;
         send(socket, response);
+        return;
+    }
+    if (session.helloReceived && frame.kind == QLatin1String("request")
+        && frame.operation == QLatin1String("media.catalog.clear")) {
+        if (!session.capabilities.contains(QStringLiteral("media.selected"))) {
+            sendError(socket, frame.id, QStringLiteral("CAPABILITY_UNAVAILABLE"),
+                QStringLiteral("Selected media browsing is unavailable"));
+            return;
+        }
+        if (!m_repository->clearSelectedMedia(session.deviceId)) {
+            sendError(socket, frame.id, QStringLiteral("RETRY_LATER"),
+                QStringLiteral("Cannot clear selected media"));
+            return;
+        }
+        protocol::Envelope response;
+        response.kind = QStringLiteral("response");
+        response.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        response.requestId = frame.id;
+        send(socket, response);
+        emit selectedMediaChanged();
+        return;
+    }
+    if (session.helloReceived && frame.kind == QLatin1String("request")
+        && frame.operation == QLatin1String("media.catalog.upsert")) {
+        if (!session.capabilities.contains(QStringLiteral("media.selected"))) {
+            sendError(socket, frame.id, QStringLiteral("CAPABILITY_UNAVAILABLE"),
+                QStringLiteral("Selected media browsing is unavailable"));
+            return;
+        }
+        const QString assetId = frame.body.value(QStringLiteral("assetId")).toString();
+        const QString name = frame.body.value(QStringLiteral("fileName")).toString();
+        const QString mime = frame.body.value(QStringLiteral("mime")).toString();
+        const QJsonValue sizeValue = frame.body.value(QStringLiteral("size"));
+        const double size = sizeValue.toDouble(-1);
+        const QString captureDate = frame.body.value(QStringLiteral("captureDate")).toString();
+        const QByteArray encoded = frame.body.value(QStringLiteral("thumbnailJpeg"))
+            .toString().toLatin1();
+        const QByteArray thumbnail = QByteArray::fromBase64(encoded,
+            QByteArray::AbortOnBase64DecodingErrors);
+        const QDate date = QDate::fromString(captureDate, Qt::ISODate);
+        const bool validName = !name.isEmpty() && name != QLatin1String(".")
+            && name != QLatin1String("..") && name.toUtf8().size() <= 240
+            && !name.contains(QLatin1Char('/')) && !name.contains(QLatin1Char('\\'))
+            && std::all_of(name.cbegin(), name.cend(), [](QChar ch) {
+                return ch.isPrint();
+            });
+        bool validThumbnail = encoded.isEmpty();
+        if (!encoded.isEmpty() && thumbnail.size() <= 32768 && !thumbnail.isEmpty()) {
+            QBuffer buffer;
+            buffer.setData(thumbnail);
+            buffer.open(QIODevice::ReadOnly);
+            QImageReader reader(&buffer, "jpeg");
+            const QSize dimensions = reader.size();
+            validThumbnail = dimensions.isValid() && dimensions.width() <= 320
+                && dimensions.height() <= 320 && !reader.read().isNull();
+        }
+        if (QUuid::fromString(assetId).toString(QUuid::WithoutBraces) != assetId
+            || !validName || !(mime.startsWith(QLatin1String("image/"))
+                || mime.startsWith(QLatin1String("video/")))
+            || mime.size() > 80 || !sizeValue.isDouble() || size < 0
+            || size > 100000000000.0 || size != double(qint64(size))
+            || (!captureDate.isEmpty() && !date.isValid())
+            || !validThumbnail) {
+            sendError(socket, frame.id, QStringLiteral("INVALID_REQUEST"),
+                QStringLiteral("Invalid selected media metadata"));
+            return;
+        }
+        if (m_repository->selectedMediaCount(session.deviceId) >= 500
+            && !m_repository->hasSelectedMedia(session.deviceId, assetId)) {
+            sendError(socket, frame.id, QStringLiteral("SIZE_LIMIT"),
+                QStringLiteral("Selected media catalog is full"));
+            return;
+        }
+        if (!m_repository->upsertSelectedMedia({session.deviceId, assetId,
+                name, mime, qint64(size), captureDate, thumbnail, {}})) {
+            sendError(socket, frame.id, QStringLiteral("RETRY_LATER"),
+                QStringLiteral("Cannot save selected media"));
+            return;
+        }
+        protocol::Envelope response;
+        response.kind = QStringLiteral("response");
+        response.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        response.requestId = frame.id;
+        send(socket, response);
+        emit selectedMediaChanged();
         return;
     }
     if (session.helloReceived && frame.kind == QLatin1String("request")

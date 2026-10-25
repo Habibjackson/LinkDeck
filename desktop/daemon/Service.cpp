@@ -55,6 +55,8 @@ Service::Service(DeviceRepository *repository, NetworkServer *network, QObject *
         &Service::TransfersChanged);
     connect(m_network, &NetworkServer::importsChanged, this,
         &Service::PhotosChanged);
+    connect(m_network, &NetworkServer::selectedMediaChanged, this,
+        &Service::SelectedMediaChanged);
     connect(m_network, &NetworkServer::outgoingFilesChanged, this,
         &Service::OutgoingFilesChanged);
     connect(m_network, &NetworkServer::outgoingFilesChanged, this,
@@ -367,6 +369,40 @@ QVariantList Service::Photos() const
         });
     }
     return result;
+}
+
+QVariantList Service::SelectedMediaPage(int offset, int limit) const
+{
+    QVariantList result;
+    if (offset < 0 || offset > 10000 || limit < 1 || limit > 50)
+        return result;
+    QHash<QString, QString> names;
+    for (const Device &device : m_repository->devices())
+        names.insert(device.id, device.name);
+    for (const SelectedMedia &media : m_repository->selectedMedia(offset, limit)) {
+        result.append(QVariantMap{
+            {QStringLiteral("id"), media.assetId},
+            {QStringLiteral("deviceId"), media.deviceId},
+            {QStringLiteral("deviceName"), names.value(media.deviceId)},
+            {QStringLiteral("fileName"), media.fileName},
+            {QStringLiteral("mime"), media.mime},
+            {QStringLiteral("size"), media.size},
+            {QStringLiteral("captureDate"), media.captureDate},
+            {QStringLiteral("isVideo"), media.mime.startsWith(QLatin1String("video/"))},
+            {QStringLiteral("thumbnailUrl"), media.thumbnailJpeg.isEmpty() ? QString()
+                : QStringLiteral("data:image/jpeg;base64,")
+                    + QString::fromLatin1(media.thumbnailJpeg.toBase64())},
+        });
+    }
+    return result;
+}
+
+bool Service::ClearSelectedMedia()
+{
+    if (!m_repository->clearAllSelectedMedia())
+        return false;
+    emit SelectedMediaChanged();
+    return true;
 }
 
 QString Service::QueueFile(const QString &deviceId, const QString &path,

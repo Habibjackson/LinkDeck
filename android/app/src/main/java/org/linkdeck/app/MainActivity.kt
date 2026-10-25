@@ -27,6 +27,7 @@ import org.linkdeck.app.discovery.DesktopDiscovery
 import org.linkdeck.app.connection.DesktopConnectionService
 import org.linkdeck.app.pairing.PairingCode
 import org.linkdeck.app.pairing.PairingClient
+import org.linkdeck.app.pairing.SelectedMediaCatalog
 import org.linkdeck.app.pairing.TrustedDesktopStore
 import org.linkdeck.app.notifications.LinkDeckNotificationListener
 import org.linkdeck.app.notifications.NotificationPreferences
@@ -246,6 +247,7 @@ class MainActivity : Activity() {
             text = "Forget desktop"
             setOnClickListener {
                 try {
+                    SelectedMediaCatalog(this@MainActivity).clearLocalAccess()
                     trustedStore.clear()
                     startService(Intent(this@MainActivity, DesktopConnectionService::class.java)
                         .setAction(DesktopConnectionService.ACTION_STOP))
@@ -392,6 +394,60 @@ class MainActivity : Activity() {
                 }
             }
         })
+        column.addView(Button(this).apply {
+            text = "Choose photos to browse on desktop"
+            setOnClickListener {
+                if (!localNetworkReady()) return@setOnClickListener
+                if (trustedStore.current() == null) {
+                    status.text = "Pair a desktop first"
+                    return@setOnClickListener
+                }
+                startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "*/*"
+                    putExtra(Intent.EXTRA_MIME_TYPES,
+                        arrayOf("image/*", "video/*"))
+                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                }, REQUEST_BROWSE_MEDIA)
+            }
+        })
+        column.addView(Button(this).apply {
+            text = "Clear selected photo browsing access"
+            setOnClickListener {
+                isEnabled = false
+                val desktop = trustedStore.current()
+                worker.execute {
+                    try {
+                        val (cleared, desktopCleared) = synchronized(
+                            SelectedMediaCatalog.syncLock) {
+                            val catalog = SelectedMediaCatalog(this@MainActivity)
+                            val count = catalog.clearLocalAccess()
+                            if (desktop != null) {
+                                try {
+                                    PairingClient().clearSelectedMedia(desktop)
+                                    catalog.markDesktopCleared()
+                                } catch (_: Exception) {
+                                    // Reconcile the desktop catalog on the next connection.
+                                }
+                            }
+                            count to !catalog.pendingDesktopClear()
+                        }
+                        runOnUiThread {
+                            status.text = "Released access to $cleared selected item(s). " +
+                                (if (desktopCleared) "Desktop catalog cleared."
+                                else "Desktop catalog removal will sync when connected.")
+                            isEnabled = true
+                        }
+                    } catch (failure: Exception) {
+                        runOnUiThread {
+                            status.text = "Could not clear selected access: " +
+                                (failure.message ?: "storage error")
+                            isEnabled = true
+                        }
+                    }
+                }
+            }
+        })
         transferRows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         column.addView(transferRows)
         column.addView(TextView(this).apply {
@@ -463,9 +519,55 @@ class MainActivity : Activity() {
     @Deprecated("Android Activity result callback is sufficient without an AndroidX dependency")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if ((requestCode != REQUEST_DOCUMENTS && requestCode != REQUEST_PHOTOS)
+        if ((requestCode != REQUEST_DOCUMENTS && requestCode != REQUEST_PHOTOS
+                && requestCode != REQUEST_BROWSE_MEDIA)
             || resultCode != RESULT_OK || data == null)
             return
+        if (requestCode == REQUEST_BROWSE_MEDIA) {
+            val desktop = trustedStore.current() ?: return
+            val selected = mutableListOf<Uri>()
+            data.clipData?.let { clip ->
+                for (index in 0 until minOf(clip.itemCount, 20))
+                    selected.add(clip.getItemAt(index).uri)
+            }
+            if (selected.isEmpty()) data.data?.let(selected::add)
+            for (uri in selected) {
+                val progress = TextView(this).apply {
+                    text = "Preparing selected media preview…"
+                }
+                transferRows.addView(progress)
+                try {
+                    contentResolver.takePersistableUriPermission(uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                } catch (_: SecurityException) {
+                    progress.text = "Could not retain access to selected media"
+                    continue
+                }
+                worker.execute {
+                    try {
+                        val item = synchronized(SelectedMediaCatalog.syncLock) {
+                            val catalog = SelectedMediaCatalog(this)
+                            if (catalog.pendingDesktopClear()) {
+                                PairingClient().clearSelectedMedia(desktop)
+                                catalog.markDesktopCleared()
+                            }
+                            val selectedItem = catalog.remember(uri)
+                            PairingClient().uploadSelectedMedia(desktop, selectedItem,
+                                catalog.thumbnailJpeg(uri))
+                            selectedItem
+                        }
+                        runOnUiThread {
+                            progress.text = "${item.fileName}: available for desktop browsing"
+                        }
+                    } catch (failure: Exception) {
+                        runOnUiThread {
+                            progress.text = "Selected media: ${failure.message ?: "cannot share preview"}"
+                        }
+                    }
+                }
+            }
+            return
+        }
         val purpose = if (requestCode == REQUEST_PHOTOS) "photo" else "file"
         val selected = mutableListOf<Uri>()
         data.clipData?.let { clip ->
@@ -737,5 +839,6 @@ class MainActivity : Activity() {
     companion object {
         private const val REQUEST_DOCUMENTS = 2001
         private const val REQUEST_PHOTOS = 2002
+        private const val REQUEST_BROWSE_MEDIA = 2003
     }
 }

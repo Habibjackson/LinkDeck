@@ -12,6 +12,13 @@ Android 16 phone and Ubuntu 26.04 GNOME host have completed these paths:
   folder preserves its permissions.
 - A selected photo import through Android's system picker into a dated desktop
   folder, with an indexed local gallery and duplicate-hash rejection.
+- A permission-scoped desktop browsing catalog for explicitly selected phone
+  media, with bounded JPEG thumbnails and paged local display. Originals remain
+  on the phone until separately imported. One physical picker selection reached
+  the desktop catalog; the preview was not opened because the returned Android
+  file name differed from the generated fixture. After the phone clear action,
+  the desktop catalog had zero rows and the phone's saved selection list and
+  pending-clear flag were empty; the paired phone remained online.
 - Desktop-to-Android file delivery through a device-scoped queue, private
   resumable download, SHA-256 verification, pending MediaStore publication,
   read-back verification, and acknowledgement. One generated file was saved
@@ -40,9 +47,9 @@ for the physical test record.
 2. Exercise both transfer directions with large files, interruption, disk
    pressure, and two concurrent jobs on physical devices. Add destination
    configuration for received phone files.
-3. Decide whether the Android system picker satisfies the MVP's selected-media
-   browsing journey. If desktop-side remote browsing is required, add a
-   permission-scoped catalog, paged thumbnails, and on-demand originals.
+3. Add on-demand original preview/import from the desktop with revoked-grant
+   handling, then validate full photo browsing and clear-access behavior on a
+   physical phone.
 4. Build a distributable DEB with supported Qt runtime dependencies, upgrade
    migrations, GNOME/KDE tray behavior,
    accessibility, security fault tests, and dependency license inventory.

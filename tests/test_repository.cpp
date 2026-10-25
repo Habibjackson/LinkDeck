@@ -18,6 +18,7 @@ private slots:
     void transferReceiptsBlockCompletedReplay();
     void outgoingSharesAreDeviceScoped();
     void importedMediaDeduplicatesExistingBytes();
+    void selectedMediaIsPagedAndRevokedWithDevice();
     void outgoingFilesAreDeviceScoped();
     void transferInboxSettingPersistsAndResets();
 };
@@ -155,6 +156,39 @@ void RepositoryTest::importedMediaDeduplicatesExistingBytes()
     QCOMPARE(repository.imports().first().sha256, hash);
     QVERIFY(QFile::remove(path));
     QVERIFY(!repository.hasImportedHash(hash));
+}
+
+void RepositoryTest::selectedMediaIsPagedAndRevokedWithDevice()
+{
+    DeviceRepository repository(QStringLiteral(":memory:"));
+    QVERIFY(repository.isOpen());
+    QVERIFY(repository.addDevice({QStringLiteral("a"), QStringLiteral("Phone A"),
+        QStringLiteral("android"), QStringLiteral("pin-a"), {}}));
+    QVERIFY(repository.addDevice({QStringLiteral("b"), QStringLiteral("Phone B"),
+        QStringLiteral("android"), QStringLiteral("pin-b"), {}}));
+    const SelectedMedia image{QStringLiteral("a"), QStringLiteral("asset-1"),
+        QStringLiteral("image.jpg"), QStringLiteral("image/jpeg"), 42,
+        QStringLiteral("2026-10-25"), QByteArray("jpeg"), {}};
+    QVERIFY(repository.upsertSelectedMedia(image));
+    QCOMPARE(repository.selectedMediaCount(QStringLiteral("a")), 1);
+    QVERIFY(repository.hasSelectedMedia(QStringLiteral("a"), image.assetId));
+    QVERIFY(!repository.hasSelectedMedia(QStringLiteral("b"), image.assetId));
+    QVERIFY(repository.upsertSelectedMedia(image));
+    QCOMPARE(repository.selectedMediaCount(QStringLiteral("a")), 1);
+    SelectedMedia other = image;
+    other.deviceId = QStringLiteral("b");
+    QVERIFY(repository.upsertSelectedMedia(other));
+    QCOMPARE(repository.selectedMedia(0, 1).size(), 1);
+    QCOMPARE(repository.selectedMedia(1, 1).size(), 1);
+    QVERIFY(repository.selectedMedia(2, 1).isEmpty());
+    QVERIFY(repository.revokeDevice(QStringLiteral("a")));
+    QVERIFY(!repository.hasSelectedMedia(QStringLiteral("a"), image.assetId));
+    QCOMPARE(repository.selectedMediaCount(QStringLiteral("b")), 1);
+    QVERIFY(repository.clearSelectedMedia(QStringLiteral("b")));
+    QCOMPARE(repository.selectedMediaCount(QStringLiteral("b")), 0);
+    QVERIFY(repository.upsertSelectedMedia(other));
+    QVERIFY(repository.clearAllSelectedMedia());
+    QVERIFY(repository.selectedMedia(0, 1).isEmpty());
 }
 
 void RepositoryTest::outgoingFilesAreDeviceScoped()

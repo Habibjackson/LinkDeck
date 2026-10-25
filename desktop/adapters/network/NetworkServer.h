@@ -47,6 +47,7 @@ signals:
     void notificationArrived(const QString &app);
     void transfersChanged();
     void importsChanged();
+    void selectedMediaChanged();
     void outgoingFilesChanged();
 
 private:

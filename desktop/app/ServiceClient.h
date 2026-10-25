@@ -31,6 +31,9 @@ class ServiceClient final : public QObject {
     Q_PROPERTY(QString transferInbox READ transferInbox NOTIFY transfersChanged)
     Q_PROPERTY(QString inboxStatus READ inboxStatus NOTIFY transfersChanged)
     Q_PROPERTY(QVariantList photos READ photos NOTIFY photosChanged)
+    Q_PROPERTY(QVariantList selectedMedia READ selectedMedia NOTIFY selectedMediaChanged)
+    Q_PROPERTY(bool selectedMediaHasMore READ selectedMediaHasMore
+        NOTIFY selectedMediaChanged)
     Q_PROPERTY(QVariantList outgoingFiles READ outgoingFiles NOTIFY outgoingFilesChanged)
     Q_PROPERTY(QString fileStatus READ fileStatus NOTIFY outgoingFilesChanged)
 
@@ -53,6 +56,8 @@ public:
     QString transferInbox() const;
     QString inboxStatus() const;
     QVariantList photos() const;
+    QVariantList selectedMedia() const;
+    bool selectedMediaHasMore() const;
     QVariantList outgoingFiles() const;
     QString fileStatus() const;
 
@@ -71,6 +76,9 @@ public:
     Q_INVOKABLE void approveTransfer(const QString &id);
     Q_INVOKABLE void rejectTransfer(const QString &id);
     Q_INVOKABLE void clearTransferHistory();
+    Q_INVOKABLE void refreshSelectedMedia();
+    Q_INVOKABLE void clearSelectedMedia();
+    Q_INVOKABLE void loadMoreSelectedMedia();
     Q_INVOKABLE void chooseTransferInbox();
     Q_INVOKABLE void resetTransferInbox();
     Q_INVOKABLE void chooseFile(const QString &deviceId);
@@ -86,7 +94,11 @@ signals:
     void notificationRetentionChanged();
     void transfersChanged();
     void photosChanged();
+    void selectedMediaChanged();
     void outgoingFilesChanged();
+
+private slots:
+    void onSelectedMediaChanged();
 
 private:
     void setOffline();
@@ -122,6 +134,10 @@ private:
     QString m_transferInbox;
     QString m_inboxStatus;
     QVariantList m_photos;
+    QVariantList m_selectedMedia;
+    bool m_selectedMediaHasMore = false;
+    bool m_selectedMediaLoading = false;
+    bool m_selectedMediaRefreshPending = false;
     QVariantList m_outgoingFiles;
     QString m_fileStatus;
 };
