@@ -1,6 +1,7 @@
 #include "SafeFileReceiver.h"
 
 #include <QCryptographicHash>
+#include <QDate>
 #include <QDir>
 #include <QFile>
 #include <QTemporaryDir>
@@ -19,6 +20,7 @@ private slots:
     void resumesVerifiedPrefix();
     void rejectsSymlinkedPartial();
     void differentOfferCannotResume();
+    void distinguishesMediaOfferFromFileOffer();
 };
 
 static FileOffer offerFor(const QString &name, const QByteArray &bytes)
@@ -142,6 +144,29 @@ void FileReceiverTest::differentOfferCannotResume()
     SafeFileReceiver second;
     QVERIFY(second.accept(changed, directory.path()));
     QCOMPARE(second.confirmedBytes(), 0);
+}
+
+void FileReceiverTest::distinguishesMediaOfferFromFileOffer()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QByteArray bytes("same bytes");
+    FileOffer fileOffer = offerFor(QStringLiteral("item.jpg"), bytes);
+    FileOffer mediaOffer = fileOffer;
+    mediaOffer.purpose = QStringLiteral("photo");
+    mediaOffer.captureDate = QDate::currentDate().toString(QStringLiteral("yyyy-MM-dd"));
+    QVERIFY(SafeFileReceiver::validOffer(mediaOffer));
+    FileOffer invalid = mediaOffer;
+    invalid.purpose = QStringLiteral("executable");
+    QVERIFY(!SafeFileReceiver::validOffer(invalid));
+    {
+        SafeFileReceiver partial;
+        QVERIFY(partial.accept(fileOffer, directory.path()));
+        QVERIFY(partial.append(0, bytes.left(4)));
+    }
+    SafeFileReceiver media;
+    QVERIFY(media.accept(mediaOffer, directory.path()));
+    QCOMPARE(media.confirmedBytes(), 0);
 }
 
 QTEST_MAIN(FileReceiverTest)

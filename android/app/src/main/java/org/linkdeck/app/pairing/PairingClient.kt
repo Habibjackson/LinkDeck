@@ -3,6 +3,7 @@ package org.linkdeck.app.pairing
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.provider.MediaStore
 import org.json.JSONObject
 import org.json.JSONArray
 import org.linkdeck.app.protocol.EnvelopeCodec
@@ -16,6 +17,9 @@ import java.security.SecureRandom
 import java.security.cert.X509Certificate
 import java.util.Base64
 import java.util.UUID
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.X509TrustManager
@@ -54,9 +58,12 @@ class PairingClient {
         val fileName: String,
         val size: Long,
         val sha256: String,
+        val purpose: String = "file",
+        val captureDate: String = "",
     )
 
-    fun prepareDocument(context: Context, uri: Uri): PreparedDocument {
+    fun prepareDocument(context: Context, uri: Uri, purpose: String = "file"): PreparedDocument {
+        require(purpose == "file" || purpose == "photo")
         val resolver = context.contentResolver
         var fileName = "shared-file"
         resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
@@ -82,7 +89,26 @@ class PairingClient {
             }
         } ?: error("Cannot read the selected document")
         val hash = digest.digest().joinToString("") { "%02x".format(it) }
-        return PreparedDocument(UUID.randomUUID().toString(), uri, fileName, size, hash)
+        val captureDate = if (purpose == "photo") {
+            val dateTaken = try {
+                resolver.query(uri, arrayOf(MediaStore.MediaColumns.DATE_TAKEN),
+                    null, null, null)?.use { cursor ->
+                    if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getLong(0) else null
+                }
+            } catch (_: IllegalArgumentException) {
+                null
+            } catch (_: SecurityException) {
+                null
+            }
+            val today = LocalDate.now()
+            val observed = dateTaken?.takeIf { it > 0 }?.let {
+                Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalDate()
+            }
+            (observed?.takeIf { it.year >= 2000 && !it.isAfter(today.plusDays(1)) }
+                ?: today).toString()
+        } else ""
+        return PreparedDocument(UUID.randomUUID().toString(), uri, fileName, size, hash,
+            purpose, captureDate)
     }
 
     fun sendDocument(context: Context, desktop: TrustedDesktop,
@@ -93,7 +119,9 @@ class PairingClient {
                 .put("transferId", document.id)
                 .put("fileName", document.fileName)
                 .put("size", document.size)
-                .put("sha256", document.sha256))
+                .put("sha256", document.sha256)
+                .put("purpose", document.purpose)
+                .put("captureDate", document.captureDate))
             val offset = accepted.body.getLong("offset")
             require(offset in 0..document.size) { "Invalid desktop resume offset" }
             context.contentResolver.openInputStream(document.uri)?.use { source ->

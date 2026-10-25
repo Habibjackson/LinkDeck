@@ -34,6 +34,7 @@ public:
     QVariantList transfers() const;
     bool approveTransfer(const QString &transferId, const QString &destinationDirectory);
     void rejectTransfer(const QString &transferId);
+    std::optional<FileOffer> transferOffer(const QString &transferId) const;
 
 signals:
     void pendingPairingChanged();
@@ -43,6 +44,7 @@ signals:
     void notificationsChanged();
     void notificationArrived(const QString &app);
     void transfersChanged();
+    void importsChanged();
 
 private:
     struct Session {
@@ -61,6 +63,7 @@ private:
         bool transferReceiving = false;
         QSharedPointer<SafeFileReceiver> receiver;
         qint64 lastCheckpoint = 0;
+        bool photoHashReserved = false;
     };
 
     static QString suggestedHost();
@@ -76,6 +79,7 @@ private:
     QSslServer m_server;
     QHash<QSslSocket *, Session> m_sessions;
     QHash<QString, QSslSocket *> m_pendingTransfers;
+    QSet<QString> m_photoHashesInProgress;
     QString m_certificateSha256;
     QByteArray m_token;
     QDateTime m_expiresAt;

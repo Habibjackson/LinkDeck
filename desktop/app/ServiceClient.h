@@ -29,6 +29,7 @@ class ServiceClient final : public QObject {
         NOTIFY notificationRetentionChanged)
     Q_PROPERTY(QVariantList transfers READ transfers NOTIFY transfersChanged)
     Q_PROPERTY(QString transferInbox READ transferInbox NOTIFY transfersChanged)
+    Q_PROPERTY(QVariantList photos READ photos NOTIFY photosChanged)
 
 public:
     explicit ServiceClient(QObject *parent = nullptr);
@@ -47,6 +48,7 @@ public:
     int notificationRetentionDays() const;
     QVariantList transfers() const;
     QString transferInbox() const;
+    QVariantList photos() const;
 
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void revokeDevice(const QString &id);
@@ -73,6 +75,7 @@ signals:
     void notificationsChanged();
     void notificationRetentionChanged();
     void transfersChanged();
+    void photosChanged();
 
 private:
     void setOffline();
@@ -84,6 +87,7 @@ private:
     void fetchNotifications();
     void fetchNotificationRetention();
     void fetchTransfers();
+    void fetchPhotos();
 
     DeviceListModel m_devices;
     QDBusServiceWatcher m_watcher;
@@ -103,6 +107,7 @@ private:
     int m_notificationRetentionDays = 7;
     QVariantList m_transfers;
     QString m_transferInbox;
+    QVariantList m_photos;
 };
 
 } // namespace linkdeck

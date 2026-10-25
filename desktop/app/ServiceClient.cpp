@@ -53,6 +53,7 @@ QVariantList ServiceClient::notifications() const { return m_notifications; }
 int ServiceClient::notificationRetentionDays() const { return m_notificationRetentionDays; }
 QVariantList ServiceClient::transfers() const { return m_transfers; }
 QString ServiceClient::transferInbox() const { return m_transferInbox; }
+QVariantList ServiceClient::photos() const { return m_photos; }
 
 void ServiceClient::setOffline()
 {
@@ -70,12 +71,14 @@ void ServiceClient::setOffline()
     m_notifications.clear();
     m_transfers.clear();
     m_transferInbox.clear();
+    m_photos.clear();
     emit stateChanged();
     emit pairingChanged();
     emit sharedItemsChanged();
     emit outgoingSharesChanged();
     emit notificationsChanged();
     emit transfersChanged();
+    emit photosChanged();
 }
 
 void ServiceClient::refresh()
@@ -88,6 +91,25 @@ void ServiceClient::refresh()
     fetchNotifications();
     fetchNotificationRetention();
     fetchTransfers();
+    fetchPhotos();
+}
+
+void ServiceClient::fetchPhotos()
+{
+    if (!m_available)
+        return;
+    QDBusInterface service(QString::fromLatin1(ServiceName), QString::fromLatin1(ObjectPath),
+        QString::fromLatin1(ServiceName), QDBusConnection::sessionBus());
+    auto *watcher = new QDBusPendingCallWatcher(
+        service.asyncCall(QStringLiteral("Photos")), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher]() {
+        QDBusPendingReply<QVariantList> reply = *watcher;
+        watcher->deleteLater();
+        if (!reply.isError() && m_photos != reply.value()) {
+            m_photos = reply.value();
+            emit photosChanged();
+        }
+    });
 }
 
 void ServiceClient::fetchOutgoingShares()

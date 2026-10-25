@@ -27,6 +27,8 @@ bool SafeFileReceiver::validOffer(const FileOffer &offer)
         || (!offer.senderIdentity.isEmpty()
             && QUuid::fromString(offer.senderIdentity).toString(QUuid::WithoutBraces)
                 != offer.senderIdentity)
+        || (offer.purpose != QLatin1String("file")
+            && offer.purpose != QLatin1String("photo"))
         || offer.fileName.isEmpty() || offer.fileName == QLatin1String(".")
         || offer.fileName == QLatin1String("..") || offer.fileName.contains(QLatin1Char('/'))
         || offer.fileName.contains(QLatin1Char('\\'))
@@ -63,7 +65,8 @@ bool SafeFileReceiver::accept(const FileOffer &offer, const QString &destination
     m_destinationDirectory = directoryInfo.canonicalFilePath();
     const QByteArray offerIdentity = offer.fileName.toUtf8() + '\0'
         + QByteArray::number(offer.size) + '\0' + offer.sha256.toLatin1()
-        + '\0' + offer.senderIdentity.toUtf8();
+        + '\0' + offer.senderIdentity.toUtf8() + '\0'
+        + offer.purpose.toUtf8() + '\0' + offer.captureDate.toUtf8();
     const QByteArray offerTag = QCryptographicHash::hash(offerIdentity,
         QCryptographicHash::Sha256).toHex().left(32);
     m_partialPath = QDir(m_destinationDirectory).filePath(

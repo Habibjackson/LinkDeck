@@ -13,6 +13,8 @@ struct FileOffer {
     qint64 size = -1;
     QString sha256;
     QString senderIdentity;
+    QString purpose = QStringLiteral("file");
+    QString captureDate;
 };
 
 class SafeFileReceiver final {

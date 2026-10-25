@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.provider.Settings
+import android.provider.MediaStore
 import android.util.Log
 import android.view.ViewGroup
 import android.widget.Button
@@ -312,6 +313,30 @@ class MainActivity : Activity() {
                 }, REQUEST_DOCUMENTS)
             }
         })
+        column.addView(Button(this).apply {
+            text = "Choose photos or videos to import"
+            setOnClickListener {
+                if (!localNetworkReady()) return@setOnClickListener
+                if (trustedStore.current() == null) {
+                    status.text = "Pair a desktop first"
+                    return@setOnClickListener
+                }
+                if (Build.VERSION.SDK_INT >= 33) {
+                    val limit = minOf(2, MediaStore.getPickImagesMaxLimit())
+                    startActivityForResult(Intent(MediaStore.ACTION_PICK_IMAGES).apply {
+                        if (limit > 1) putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, limit)
+                    }, REQUEST_PHOTOS)
+                } else {
+                    startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "*/*"
+                        putExtra(Intent.EXTRA_MIME_TYPES,
+                            arrayOf("image/*", "video/*"))
+                        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                    }, REQUEST_PHOTOS)
+                }
+            }
+        })
         transferRows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         column.addView(transferRows)
         readPairingLink(intent)
@@ -333,8 +358,10 @@ class MainActivity : Activity() {
     @Deprecated("Android Activity result callback is sufficient without an AndroidX dependency")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != REQUEST_DOCUMENTS || resultCode != RESULT_OK || data == null)
+        if ((requestCode != REQUEST_DOCUMENTS && requestCode != REQUEST_PHOTOS)
+            || resultCode != RESULT_OK || data == null)
             return
+        val purpose = if (requestCode == REQUEST_PHOTOS) "photo" else "file"
         val selected = mutableListOf<Uri>()
         data.clipData?.let { clip ->
             for (index in 0 until minOf(clip.itemCount, 2))
@@ -343,13 +370,18 @@ class MainActivity : Activity() {
         if (selected.isEmpty()) data.data?.let(selected::add)
         if (selected.isEmpty()) return
         for (uri in selected) {
-            val progress = TextView(this).apply { text = "Preparing selected file…" }
-            val retry = Button(this).apply { text = "Retry file"; visibility = Button.GONE }
+            val progress = TextView(this).apply {
+                text = if (purpose == "photo") "Preparing selected media…"
+                    else "Preparing selected file…"
+            }
+            val retry = Button(this).apply {
+                text = "Retry transfer"; visibility = Button.GONE
+            }
             transferRows.addView(progress)
             transferRows.addView(retry)
             worker.execute {
                 try {
-                    val prepared = PairingClient().prepareDocument(this, uri)
+                    val prepared = PairingClient().prepareDocument(this, uri, purpose)
                     runOnUiThread {
                         progress.text = "${prepared.fileName}: waiting for desktop approval"
                         retry.setOnClickListener {
@@ -387,7 +419,9 @@ class MainActivity : Activity() {
                     }
                 }
                 runOnUiThread {
-                    progress.text = "$savedName saved in the desktop inbox"
+                    progress.text = if (document.purpose == "photo")
+                        "$savedName imported to desktop Pictures/LinkDeck"
+                    else "$savedName saved in the desktop inbox"
                     retry.visibility = Button.GONE
                 }
             } catch (failure: Exception) {
@@ -528,5 +562,6 @@ class MainActivity : Activity() {
 
     companion object {
         private const val REQUEST_DOCUMENTS = 2001
+        private const val REQUEST_PHOTOS = 2002
     }
 }

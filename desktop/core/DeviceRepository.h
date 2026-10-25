@@ -59,6 +59,14 @@ struct TransferRecord {
     QString endedAt;
 };
 
+struct ImportedMedia {
+    QString deviceId;
+    QString assetId;
+    QString sha256;
+    QString path;
+    QString importedAt;
+};
+
 enum class TransferOfferResult { Error, Accepted, AlreadyCompleted, Conflict };
 
 class DeviceRepository final {
@@ -99,6 +107,9 @@ public:
         const QString &errorCode = {});
     QList<TransferRecord> transfers(int limit = 50) const;
     bool clearTransferHistory();
+    bool hasImportedHash(const QString &sha256) const;
+    bool recordImport(const ImportedMedia &media);
+    QList<ImportedMedia> imports(int limit = 100) const;
 
 private:
     bool initialize();

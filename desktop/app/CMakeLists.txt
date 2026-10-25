@@ -16,6 +16,7 @@ qt_add_qml_module(linkdeck
         qml/Theme.qml
         qml/NavButton.qml
         qml/PairingDialog.qml
+        qml/PhotosView.qml
 )
 
 install(TARGETS linkdeck RUNTIME DESTINATION bin)

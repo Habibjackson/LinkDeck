@@ -94,6 +94,18 @@ acknowledgement. A two-device repository test verifies that another device
 cannot list or acknowledge the queued item. The phone currently fetches on an
 explicit button tap, and an unacknowledged item remains in the local queue.
 
+## Selected photo import
+
+The user selected a generated 2×2 PNG using Android's system photo picker.
+The picker exposed the asset as `1000163056.png`; its declared 79-byte content
+hash matched the generated source. The desktop approved only that offer,
+saved it in `Pictures/LinkDeck/2026/10`, and listed it through `Photos` as an
+image. The saved file's SHA-256 matched the source
+(`80a388137de01e2b87ad95ec600caab8b947bc953752717a445bef1efe2cbd2c`).
+The protocol integration test separately verifies an invalid date is rejected
+and a duplicate imported hash is declined. Remote phone-library browsing,
+large-batch import, and original metadata retention remain future work.
+
 ## HFP gate
 
 The paired-phone preflight above is complete. No real cellular call, HFP

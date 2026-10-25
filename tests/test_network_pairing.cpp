@@ -4,6 +4,7 @@
 #include "NetworkServer.h"
 
 #include <QCryptographicHash>
+#include <QDate>
 #include <QDateTime>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -26,6 +27,7 @@ class NetworkPairingTest : public QObject {
 private slots:
     void pairsOnlyAfterDesktopApprovalAndRevokes();
     void rejectsIncorrectToken();
+    void importsAuthorizedMediaAndRejectsDuplicate();
     void shutsDownWithLiveConnection();
 };
 
@@ -319,6 +321,118 @@ void NetworkPairingTest::rejectsIncorrectToken()
     client.write(protocol::encodeFrame(request));
     QTRY_VERIFY_WITH_TIMEOUT(client.state() == QAbstractSocket::UnconnectedState, 3000);
     QCOMPARE(repository.devices().size(), 0);
+}
+
+void NetworkPairingTest::importsAuthorizedMediaAndRejectsDuplicate()
+{
+    DeviceRepository repository(QStringLiteral(":memory:"));
+    QVERIFY(repository.isOpen());
+    QString error;
+    const auto desktop = generateDesktopIdentity(&error);
+    const auto phone = generateDesktopIdentity(&error);
+    QVERIFY(desktop.has_value());
+    QVERIFY(phone.has_value());
+    const QString deviceId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    QVERIFY(repository.addDevice({deviceId, QStringLiteral("Phone"),
+        QStringLiteral("android"), phone->certificateSha256, {}}));
+    NetworkServer server(&repository);
+    QVERIFY2(server.start(*desktop, &error, 0), qPrintable(error));
+    QSslSocket client;
+    configureClient(client, *phone);
+    client.connectToHostEncrypted(QStringLiteral("127.0.0.1"), server.port());
+    QTRY_VERIFY_WITH_TIMEOUT(client.isEncrypted(), 5000);
+    protocol::Envelope hello;
+    hello.kind = QStringLiteral("hello");
+    hello.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    hello.body = {{QStringLiteral("deviceId"), deviceId},
+        {QStringLiteral("capabilities"), QJsonArray{QStringLiteral("transfer.send")}}};
+    client.write(protocol::encodeFrame(hello));
+    QTRY_VERIFY_WITH_TIMEOUT(client.bytesAvailable() > 0, 3000);
+    protocol::FrameDecoder decoder;
+    QVector<protocol::Envelope> received;
+    QVERIFY(decoder.feed(client.readAll(), &received, &error));
+    QCOMPARE(received.front().kind, QStringLiteral("hello"));
+
+    const QByteArray bytes = QByteArray::fromBase64(
+        "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGOUaSpgYGBgYmBgYGBgAAAMfgESgEk5LgAAAABJRU5ErkJggg==");
+    protocol::Envelope offer;
+    offer.kind = QStringLiteral("request");
+    offer.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    offer.operation = QStringLiteral("transfer.offer");
+    offer.body = {{QStringLiteral("transferId"),
+            QUuid::createUuid().toString(QUuid::WithoutBraces)},
+        {QStringLiteral("fileName"), QStringLiteral("selected.png")},
+        {QStringLiteral("size"), bytes.size()},
+        {QStringLiteral("sha256"), QString::fromLatin1(QCryptographicHash::hash(
+            bytes, QCryptographicHash::Sha256).toHex())},
+        {QStringLiteral("purpose"), QStringLiteral("photo")},
+        {QStringLiteral("captureDate"), QStringLiteral("not-a-date")}};
+    client.write(protocol::encodeFrame(offer));
+    QTRY_VERIFY_WITH_TIMEOUT(client.bytesAvailable() > 0, 3000);
+    received.clear();
+    QVERIFY(decoder.feed(client.readAll(), &received, &error));
+    QCOMPARE(received.front().kind, QStringLiteral("error"));
+    QVERIFY(server.transfers().isEmpty());
+
+    offer.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    offer.body.insert(QStringLiteral("captureDate"),
+        QDate::currentDate().toString(QStringLiteral("yyyy-MM-dd")));
+    client.write(protocol::encodeFrame(offer));
+    QTRY_COMPARE_WITH_TIMEOUT(server.transfers().size(), 1, 3000);
+    QCOMPARE(server.transfers().front().toMap().value(QStringLiteral("purpose"))
+        .toString(), QStringLiteral("photo"));
+    QTemporaryDir pictures;
+    QVERIFY(pictures.isValid());
+    const QString transferId = offer.body.value(QStringLiteral("transferId")).toString();
+    QVERIFY(server.approveTransfer(transferId, pictures.path()));
+    QTRY_VERIFY_WITH_TIMEOUT(client.bytesAvailable() > 0, 3000);
+    received.clear();
+    QVERIFY(decoder.feed(client.readAll(), &received, &error));
+    QCOMPARE(received.front().kind, QStringLiteral("response"));
+    QCOMPARE(received.front().body.value(QStringLiteral("offset")).toDouble(), 0.0);
+    client.write(bytes);
+    QTRY_COMPARE_WITH_TIMEOUT(server.transfers().front().toMap()
+        .value(QStringLiteral("confirmedBytes")).toLongLong(), bytes.size(), 3000);
+    protocol::Envelope finish;
+    finish.kind = QStringLiteral("request");
+    finish.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    finish.operation = QStringLiteral("transfer.finish");
+    finish.body = {{QStringLiteral("transferId"), transferId}};
+    client.write(protocol::encodeFrame(finish));
+    QTRY_VERIFY_WITH_TIMEOUT(client.bytesAvailable() > 0, 3000);
+    received.clear();
+    QVERIFY(decoder.feed(client.readAll(), &received, &error));
+    QCOMPARE(received.front().kind, QStringLiteral("response"));
+    QCOMPARE(repository.imports().size(), 1);
+    QFile saved(pictures.filePath(QStringLiteral("selected.png")));
+    QVERIFY(saved.open(QIODevice::ReadOnly));
+    QCOMPARE(saved.readAll(), bytes);
+    saved.close();
+    QTRY_VERIFY_WITH_TIMEOUT(client.state() == QAbstractSocket::UnconnectedState, 3000);
+
+    QSslSocket duplicate;
+    configureClient(duplicate, *phone);
+    duplicate.connectToHostEncrypted(QStringLiteral("127.0.0.1"), server.port());
+    QTRY_VERIFY_WITH_TIMEOUT(duplicate.isEncrypted(), 5000);
+    hello.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    duplicate.write(protocol::encodeFrame(hello));
+    QTRY_VERIFY_WITH_TIMEOUT(duplicate.bytesAvailable() > 0, 3000);
+    protocol::FrameDecoder duplicateDecoder;
+    received.clear();
+    QVERIFY(duplicateDecoder.feed(duplicate.readAll(), &received, &error));
+    QCOMPARE(received.front().kind, QStringLiteral("hello"));
+    offer.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    offer.body.insert(QStringLiteral("transferId"),
+        QUuid::createUuid().toString(QUuid::WithoutBraces));
+    duplicate.write(protocol::encodeFrame(offer));
+    QTRY_VERIFY_WITH_TIMEOUT(duplicate.bytesAvailable() > 0, 3000);
+    received.clear();
+    QVERIFY(duplicateDecoder.feed(duplicate.readAll(), &received, &error));
+    QCOMPARE(received.front().kind, QStringLiteral("error"));
+    QCOMPARE(received.front().body.value(QStringLiteral("code")).toString(),
+        QStringLiteral("CONFLICT"));
+    QVERIFY(server.transfers().isEmpty());
+    QCOMPARE(repository.imports().size(), 1);
 }
 
 void NetworkPairingTest::shutsDownWithLiveConnection()

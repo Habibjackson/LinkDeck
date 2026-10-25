@@ -491,7 +491,7 @@ Window {
                             Layout.fillWidth: true
                             Text {
                                 Layout.fillWidth: true
-                                text: qsTr("Incoming files")
+                                text: qsTr("Incoming files and media")
                                 color: Theme.text
                                 font.family: Theme.fontFamily
                                 font.pointSize: 17
@@ -506,7 +506,7 @@ Window {
                         }
                         Text {
                             Layout.fillWidth: true
-                            text: qsTr("Approved files are saved in %1. Existing files receive a safe new name.")
+                            text: qsTr("Approved files go to %1; selected media goes to Pictures/LinkDeck by date. Existing files receive a safe new name.")
                                 .arg(Service.transferInbox || qsTr("your Downloads folder"))
                             color: Theme.secondaryText
                             textFormat: Text.PlainText
@@ -559,7 +559,13 @@ Window {
                                                         : transferDelegate.modelData.state === "declined"
                                                             ? qsTr("Declined")
                                                             : transferDelegate.modelData.state === "failed"
-                                                                ? qsTr("Failed verification")
+                                                                ? transferDelegate.modelData.errorCode === "CONFLICT"
+                                                                    ? qsTr("Already imported")
+                                                                    : transferDelegate.modelData.errorCode === "SIZE_LIMIT"
+                                                                        ? qsTr("Not enough space")
+                                                                        : transferDelegate.modelData.errorCode === "HASH_MISMATCH"
+                                                                            ? qsTr("Failed verification")
+                                                                            : qsTr("Transfer failed")
                                                                 : qsTr("%1 / %2 bytes received").arg(
                                                                     transferDelegate.modelData.confirmedBytes).arg(
                                                                     transferDelegate.modelData.size)
@@ -576,7 +582,8 @@ Window {
                                     }
                                     NavButton {
                                         visible: transferDelegate.modelData.state === "awaiting_approval"
-                                        label: qsTr("Accept")
+                                        label: transferDelegate.modelData.purpose === "photo"
+                                            ? qsTr("Import") : qsTr("Accept")
                                         symbol: "↓"
                                         current: true
                                         onClicked: Service.approveTransfer(
@@ -682,9 +689,14 @@ Window {
                         }
                     }
 
-                    Column {
+                    PhotosView {
                         visible: root.page === 3
-                            || (root.page >= 5 && root.page <= 6)
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                    }
+
+                    Column {
+                        visible: root.page >= 5 && root.page <= 6
                         Layout.fillWidth: true
                         spacing: Theme.space2
                         Text {

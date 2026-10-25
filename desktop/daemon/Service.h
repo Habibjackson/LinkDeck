@@ -37,6 +37,7 @@ public slots:
     bool ApproveTransfer(const QString &transferId);
     void RejectTransfer(const QString &transferId);
     bool ClearTransferHistory();
+    QVariantList Photos() const;
     QString BeginPairing(const QString &endpointHost);
     QVariantMap PendingPairing() const;
     bool ApprovePairing(const QString &requestId);
@@ -53,6 +54,7 @@ signals:
     void NotificationsChanged();
     void NotificationRetentionChanged();
     void TransfersChanged();
+    void PhotosChanged();
 
 private:
     DeviceRepository *m_repository;

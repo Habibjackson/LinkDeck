@@ -1,6 +1,7 @@
 #include "NetworkServer.h"
 
 #include <QCryptographicHash>
+#include <QDate>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -65,6 +66,7 @@ NetworkServer::~NetworkServer()
     }
     m_sessions.clear();
     m_pendingTransfers.clear();
+    m_photoHashesInProgress.clear();
     m_server.close();
 }
 
@@ -232,6 +234,7 @@ QVariantList NetworkServer::transfers() const
             {QStringLiteral("id"), session.transferOffer.id},
             {QStringLiteral("deviceId"), session.deviceId},
             {QStringLiteral("fileName"), session.transferOffer.fileName},
+            {QStringLiteral("purpose"), session.transferOffer.purpose},
             {QStringLiteral("size"), session.transferOffer.size},
             {QStringLiteral("confirmedBytes"), session.receiver
                 ? session.receiver->confirmedBytes() : 0},
@@ -242,6 +245,14 @@ QVariantList NetworkServer::transfers() const
     return result;
 }
 
+std::optional<FileOffer> NetworkServer::transferOffer(const QString &transferId) const
+{
+    QSslSocket *socket = m_pendingTransfers.value(transferId);
+    if (!socket || !m_sessions.contains(socket))
+        return std::nullopt;
+    return m_sessions.value(socket).transferOffer;
+}
+
 bool NetworkServer::approveTransfer(const QString &transferId,
     const QString &destinationDirectory)
 {
@@ -250,41 +261,54 @@ bool NetworkServer::approveTransfer(const QString &transferId,
     if (!socket || it == m_sessions.end() || !it->transferAwaitingApproval)
         return false;
     Session &session = it.value();
-    if (!QDir().mkpath(destinationDirectory)) {
-        sendError(socket, session.transferRequestId, QStringLiteral("RETRY_LATER"),
-            QStringLiteral("Cannot create the destination folder"));
+    const auto failApproval = [this, socket, &session, transferId](
+        const QString &code, const QString &message) {
+        m_repository->updateTransfer(transferId, 0, QStringLiteral("failed"), {}, code);
+        m_pendingTransfers.remove(transferId);
+        session.transferAwaitingApproval = false;
+        sendError(socket, session.transferRequestId, code, message);
+        emit transfersChanged();
         socket->disconnectFromHost();
         return false;
+    };
+    if (session.transferOffer.purpose == QLatin1String("photo")) {
+        if (m_repository->hasImportedHash(session.transferOffer.sha256)
+            || m_photoHashesInProgress.contains(session.transferOffer.sha256)) {
+            return failApproval(QStringLiteral("CONFLICT"),
+                QStringLiteral("This photo was already imported"));
+        }
+    }
+    if (!QDir().mkpath(destinationDirectory)) {
+        return failApproval(QStringLiteral("RETRY_LATER"),
+            QStringLiteral("Cannot create the destination folder"));
     }
     QFile::setPermissions(destinationDirectory,
         QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
     const auto receiver = QSharedPointer<SafeFileReceiver>::create();
     if (!receiver->accept(session.transferOffer, destinationDirectory)) {
-        sendError(socket, session.transferRequestId, QStringLiteral("RETRY_LATER"),
+        return failApproval(QStringLiteral("RETRY_LATER"),
             QStringLiteral("Cannot open a safe destination"));
-        socket->disconnectFromHost();
-        return false;
     }
     const QStorageInfo storage(destinationDirectory);
     const qint64 remaining = session.transferOffer.size - receiver->confirmedBytes();
     if (!storage.isValid() || !storage.isReady() || storage.bytesAvailable() < remaining) {
-        sendError(socket, session.transferRequestId, QStringLiteral("SIZE_LIMIT"),
+        return failApproval(QStringLiteral("SIZE_LIMIT"),
             QStringLiteral("Not enough space for this file"));
-        socket->disconnectFromHost();
-        return false;
     }
-    m_pendingTransfers.remove(transferId);
     if (!m_repository->updateTransfer(transferId, receiver->confirmedBytes(),
             QStringLiteral("receiving"), destinationDirectory)) {
-        sendError(socket, session.transferRequestId, QStringLiteral("RETRY_LATER"),
+        return failApproval(QStringLiteral("RETRY_LATER"),
             QStringLiteral("Cannot save transfer state"));
-        socket->disconnectFromHost();
-        return false;
     }
+    m_pendingTransfers.remove(transferId);
     session.transferAwaitingApproval = false;
     session.transferReceiving = true;
     session.receiver = receiver;
     session.lastCheckpoint = receiver->confirmedBytes();
+    if (session.transferOffer.purpose == QLatin1String("photo")) {
+        m_photoHashesInProgress.insert(session.transferOffer.sha256);
+        session.photoHashReserved = true;
+    }
     socket->setReadBufferSize(1024 * 1024);
     protocol::Envelope response;
     response.kind = QStringLiteral("response");
@@ -340,6 +364,8 @@ void NetworkServer::onConnectionAvailable()
                 clearInvitation();
             if (!transferId.isEmpty())
                 m_pendingTransfers.remove(transferId);
+            if (session.photoHashReserved)
+                m_photoHashesInProgress.remove(session.transferOffer.sha256);
             if (session.transferAwaitingApproval || session.transferReceiving) {
                 m_repository->updateTransfer(transferId, session.receiver
                     ? session.receiver->confirmedBytes() : 0,
@@ -487,16 +513,29 @@ void NetworkServer::handleFrame(QSslSocket *socket, const protocol::Envelope &fr
             frame.body.value(QStringLiteral("fileName")).toString(),
             sizeValue.isDouble() && size >= 0 && size <= 100000000000.0
                 ? qint64(size) : -1,
-            frame.body.value(QStringLiteral("sha256")).toString(), session.deviceId};
+            frame.body.value(QStringLiteral("sha256")).toString(), session.deviceId,
+            frame.body.value(QStringLiteral("purpose")).toString(QStringLiteral("file")),
+            frame.body.value(QStringLiteral("captureDate")).toString()};
+        const QDate captureDate = QDate::fromString(offer.captureDate,
+            QStringLiteral("yyyy-MM-dd"));
         int activeCount = 0;
         for (const Session &active : m_sessions) {
             if (active.transferAwaitingApproval || active.transferReceiving)
                 ++activeCount;
         }
         if (!SafeFileReceiver::validOffer(offer) || size != double(offer.size)
+            || (offer.purpose == QLatin1String("photo")
+                && (!captureDate.isValid() || captureDate.year() < 2000
+                    || captureDate > QDate::currentDate().addDays(1)))
             || !session.transferOffer.id.isEmpty()) {
             sendError(socket, frame.id, QStringLiteral("INVALID_REQUEST"),
                 QStringLiteral("Invalid file offer"));
+            return;
+        }
+        if (offer.purpose == QLatin1String("photo")
+            && m_repository->hasImportedHash(offer.sha256)) {
+            sendError(socket, frame.id, QStringLiteral("CONFLICT"),
+                QStringLiteral("This photo was already imported"));
             return;
         }
         if (activeCount >= 2 || m_pendingTransfers.contains(offer.id)) {
@@ -566,6 +605,13 @@ void NetworkServer::handleFrame(QSslSocket *socket, const protocol::Envelope &fr
         send(socket, response);
         m_repository->updateTransfer(session.transferOffer.id,
             session.transferOffer.size, QStringLiteral("completed"), *published);
+        if (session.transferOffer.purpose == QLatin1String("photo")) {
+            m_repository->recordImport({session.deviceId, session.transferOffer.id,
+                session.transferOffer.sha256, *published, {}});
+            m_photoHashesInProgress.remove(session.transferOffer.sha256);
+            session.photoHashReserved = false;
+            emit importsChanged();
+        }
         session.transferReceiving = false;
         session.receiver.clear();
         emit transfersChanged();

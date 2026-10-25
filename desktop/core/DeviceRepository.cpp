@@ -117,6 +117,9 @@ bool DeviceRepository::initialize()
         "asset_id TEXT NOT NULL, sha256 TEXT NOT NULL, path TEXT NOT NULL, "
         "imported_at TEXT NOT NULL, PRIMARY KEY(device_id, asset_id, sha256))")))
         return false;
+    if (!execute(QStringLiteral("CREATE INDEX IF NOT EXISTS imports_sha256_idx "
+        "ON imports(sha256)")))
+        return false;
     if (!execute(QStringLiteral("CREATE TABLE IF NOT EXISTS transfers ("
         "id TEXT PRIMARY KEY, device_id TEXT NOT NULL REFERENCES devices(id), "
         "direction TEXT NOT NULL, source_name TEXT NOT NULL, destination TEXT, "
@@ -623,6 +626,60 @@ bool DeviceRepository::clearTransferHistory()
 {
     return execute(QStringLiteral("DELETE FROM transfers WHERE state IN "
         "('completed', 'interrupted', 'declined', 'failed')"));
+}
+
+bool DeviceRepository::hasImportedHash(const QString &sha256) const
+{
+    if (!m_database.isOpen() || sha256.size() != 64)
+        return false;
+    QSqlQuery query(m_database);
+    query.prepare(QStringLiteral("SELECT path FROM imports WHERE sha256 = ?"));
+    query.addBindValue(sha256);
+    if (!query.exec())
+        return false;
+    while (query.next()) {
+        if (QFileInfo::exists(query.value(0).toString()))
+            return true;
+    }
+    return false;
+}
+
+bool DeviceRepository::recordImport(const ImportedMedia &media)
+{
+    if (!m_database.isOpen() || media.deviceId.isEmpty() || media.assetId.isEmpty()
+        || media.sha256.size() != 64 || media.path.isEmpty())
+        return false;
+    QSqlQuery query(m_database);
+    query.prepare(QStringLiteral("INSERT OR IGNORE INTO imports "
+        "(device_id, asset_id, sha256, path, imported_at) "
+        "VALUES (?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))"));
+    query.addBindValue(media.deviceId);
+    query.addBindValue(media.assetId);
+    query.addBindValue(media.sha256);
+    query.addBindValue(media.path);
+    if (query.exec())
+        return true;
+    m_error = query.lastError().text();
+    return false;
+}
+
+QList<ImportedMedia> DeviceRepository::imports(int limit) const
+{
+    QList<ImportedMedia> result;
+    if (!m_database.isOpen() || limit < 1 || limit > 500)
+        return result;
+    QSqlQuery query(m_database);
+    query.prepare(QStringLiteral("SELECT device_id, asset_id, sha256, path, imported_at "
+        "FROM imports ORDER BY imported_at DESC LIMIT ?"));
+    query.addBindValue(limit);
+    if (!query.exec())
+        return result;
+    while (query.next()) {
+        result.append({query.value(0).toString(), query.value(1).toString(),
+            query.value(2).toString(), query.value(3).toString(),
+            query.value(4).toString()});
+    }
+    return result;
 }
 
 } // namespace linkdeck

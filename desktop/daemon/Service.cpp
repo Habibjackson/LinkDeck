@@ -8,7 +8,10 @@
 #include <QTimer>
 #include <QStandardPaths>
 #include <QDir>
+#include <QFileInfo>
+#include <QMimeDatabase>
 #include <QRegularExpression>
+#include <QUrl>
 #include <QUuid>
 
 namespace linkdeck {
@@ -49,6 +52,8 @@ Service::Service(DeviceRepository *repository, NetworkServer *network, QObject *
         });
     connect(m_network, &NetworkServer::transfersChanged, this,
         &Service::TransfersChanged);
+    connect(m_network, &NetworkServer::importsChanged, this,
+        &Service::PhotosChanged);
 }
 
 void Service::setNetworkState(bool ready, const QString &detail)
@@ -258,6 +263,8 @@ QVariantList Service::Transfers() const
             item.insert(QStringLiteral("state"), current.value(QStringLiteral("state")));
             item.insert(QStringLiteral("confirmedBytes"),
                 current.value(QStringLiteral("confirmedBytes")));
+            item.insert(QStringLiteral("purpose"),
+                current.value(QStringLiteral("purpose")));
         }
         item.insert(QStringLiteral("deviceName"), names.value(transfer.deviceId));
         result.append(item);
@@ -280,7 +287,19 @@ QString Service::TransferInbox() const
 
 bool Service::ApproveTransfer(const QString &transferId)
 {
-    return m_network->approveTransfer(transferId, TransferInbox());
+    const auto offer = m_network->transferOffer(transferId);
+    if (!offer)
+        return false;
+    if (offer->purpose != QLatin1String("photo"))
+        return m_network->approveTransfer(transferId, TransferInbox());
+    QString pictures = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation);
+    if (pictures.isEmpty())
+        pictures = QDir::homePath() + QStringLiteral("/Pictures");
+    const QDate date = QDate::fromString(offer->captureDate, QStringLiteral("yyyy-MM-dd"));
+    const QString destination = QDir(pictures).filePath(
+        QStringLiteral("LinkDeck/%1/%2").arg(date.toString(QStringLiteral("yyyy")),
+            date.toString(QStringLiteral("MM"))));
+    return m_network->approveTransfer(transferId, destination);
 }
 
 void Service::RejectTransfer(const QString &transferId)
@@ -294,6 +313,33 @@ bool Service::ClearTransferHistory()
     if (cleared)
         emit TransfersChanged();
     return cleared;
+}
+
+QVariantList Service::Photos() const
+{
+    QVariantList result;
+    QHash<QString, QString> names;
+    for (const Device &device : m_repository->devices())
+        names.insert(device.id, device.name);
+    QMimeDatabase mimeDatabase;
+    for (const ImportedMedia &media : m_repository->imports()) {
+        const QFileInfo file(media.path);
+        if (!file.isFile())
+            continue;
+        const QString mime = mimeDatabase.mimeTypeForFile(file,
+            QMimeDatabase::MatchContent).name();
+        result.append(QVariantMap{
+            {QStringLiteral("id"), media.assetId},
+            {QStringLiteral("deviceName"), names.value(media.deviceId)},
+            {QStringLiteral("fileName"), file.fileName()},
+            {QStringLiteral("path"), media.path},
+            {QStringLiteral("previewUrl"), QUrl::fromLocalFile(file.absoluteFilePath()).toString()},
+            {QStringLiteral("isImage"), mime.startsWith(QLatin1String("image/"))},
+            {QStringLiteral("isVideo"), mime.startsWith(QLatin1String("video/"))},
+            {QStringLiteral("importedAt"), media.importedAt},
+        });
+    }
+    return result;
 }
 
 bool Service::RevokeDevice(const QString &id)

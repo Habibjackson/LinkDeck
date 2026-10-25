@@ -1,5 +1,8 @@
 #include "DeviceRepository.h"
 
+#include <QCryptographicHash>
+#include <QFile>
+#include <QTemporaryDir>
 #include <QTest>
 
 using namespace linkdeck;
@@ -13,6 +16,7 @@ private slots:
     void notificationSnapshotsAndRemovalAreIdempotent();
     void transferReceiptsBlockCompletedReplay();
     void outgoingSharesAreDeviceScoped();
+    void importedMediaDeduplicatesExistingBytes();
 };
 
 void RepositoryTest::addsAndRevokesDevice()
@@ -122,6 +126,32 @@ void RepositoryTest::outgoingSharesAreDeviceScoped()
     QVERIFY(repository.outgoingShares(QStringLiteral("a")).isEmpty());
     QVERIFY(repository.revokeDevice(QStringLiteral("b")));
     QVERIFY(repository.outgoingShares(QStringLiteral("b")).isEmpty());
+}
+
+void RepositoryTest::importedMediaDeduplicatesExistingBytes()
+{
+    DeviceRepository repository(QStringLiteral(":memory:"));
+    QVERIFY(repository.isOpen());
+    QVERIFY(repository.addDevice({QStringLiteral("phone"), QStringLiteral("Phone"),
+        QStringLiteral("android"), QStringLiteral("pin"), {}}));
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QByteArray bytes("selected media bytes");
+    const QString hash = QString::fromLatin1(QCryptographicHash::hash(bytes,
+        QCryptographicHash::Sha256).toHex());
+    const QString path = directory.filePath(QStringLiteral("photo.jpg"));
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QCOMPARE(file.write(bytes), bytes.size());
+    file.close();
+    QVERIFY(!repository.hasImportedHash(hash));
+    QVERIFY(repository.recordImport({QStringLiteral("phone"),
+        QStringLiteral("asset-1"), hash, path, {}}));
+    QVERIFY(repository.hasImportedHash(hash));
+    QCOMPARE(repository.imports().size(), 1);
+    QCOMPARE(repository.imports().first().sha256, hash);
+    QVERIFY(QFile::remove(path));
+    QVERIFY(!repository.hasImportedHash(hash));
 }
 
 QTEST_MAIN(RepositoryTest)
