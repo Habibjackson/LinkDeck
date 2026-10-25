@@ -21,7 +21,11 @@ Android 16 phone and Ubuntu 26.04 GNOME host have completed these paths:
   the desktop catalog; the preview was not opened because the returned Android
   file name differed from the generated fixture. After the phone clear action,
   the desktop catalog had zero rows and the phone's saved selection list and
-  pending-clear flag were empty; the paired phone remained online.
+  pending-clear flag were empty; the paired phone remained online. The Android
+  screen now separates browsing results from immediate imports and removes
+  stale browsing messages when a new selection starts or access is cleared.
+  Selection of the exact 79-byte fixture for desktop-requested import is still
+  awaiting a live phone test.
 - Desktop-to-Android file delivery through a device-scoped queue, private
   resumable download, SHA-256 verification, pending MediaStore publication,
   read-back verification, and acknowledgement. One generated file was saved

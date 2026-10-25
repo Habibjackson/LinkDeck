@@ -46,10 +46,13 @@ class MainActivity : Activity() {
     private lateinit var notificationApps: LinearLayout
     private lateinit var forwardingToggle: CheckBox
     private lateinit var transferRows: LinearLayout
+    private lateinit var mediaImportRows: LinearLayout
+    private lateinit var mediaBrowseRows: LinearLayout
     private lateinit var desktopFiles: LinearLayout
     private lateinit var saveFolderStatus: TextView
     private lateinit var incomingShares: LinearLayout
     private var manualAddress: String? = null
+    private var browseGeneration = 0
     private val worker = Executors.newFixedThreadPool(2)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -372,39 +375,10 @@ class MainActivity : Activity() {
                 }, REQUEST_DOCUMENTS)
             }
         })
+        transferRows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        column.addView(transferRows)
         column.addView(TextView(this).apply {
-            text = "Send selected photos or videos to desktop now"
-            textSize = 18f
-        })
-        column.addView(TextView(this).apply {
-            text = "This sends original files immediately and asks for desktop approval."
-        })
-        column.addView(Button(this).apply {
-            text = "Send photos to desktop now"
-            setOnClickListener {
-                if (!localNetworkReady()) return@setOnClickListener
-                if (trustedStore.current() == null) {
-                    status.text = "Pair a desktop first"
-                    return@setOnClickListener
-                }
-                if (Build.VERSION.SDK_INT >= 33) {
-                    val limit = minOf(2, MediaStore.getPickImagesMaxLimit())
-                    startActivityForResult(Intent(MediaStore.ACTION_PICK_IMAGES).apply {
-                        if (limit > 1) putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, limit)
-                    }, REQUEST_PHOTOS)
-                } else {
-                    startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                        addCategory(Intent.CATEGORY_OPENABLE)
-                        type = "*/*"
-                        putExtra(Intent.EXTRA_MIME_TYPES,
-                            arrayOf("image/*", "video/*"))
-                        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-                    }, REQUEST_PHOTOS)
-                }
-            }
-        })
-        column.addView(TextView(this).apply {
-            text = "Browse selected photos on desktop"
+            text = "Select photos for desktop browsing"
             textSize = 18f
         })
         column.addView(TextView(this).apply {
@@ -418,6 +392,11 @@ class MainActivity : Activity() {
                     status.text = "Pair a desktop first"
                     return@setOnClickListener
                 }
+                browseGeneration++
+                mediaBrowseRows.removeAllViews()
+                mediaBrowseRows.addView(TextView(this@MainActivity).apply {
+                    text = "Waiting for browsing selection…"
+                })
                 startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
                     type = "*/*"
@@ -427,10 +406,18 @@ class MainActivity : Activity() {
                 }, REQUEST_BROWSE_MEDIA)
             }
         })
+        mediaBrowseRows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        column.addView(mediaBrowseRows)
         column.addView(Button(this).apply {
             text = "Clear selected photo browsing access"
             setOnClickListener {
                 isEnabled = false
+                browseGeneration++
+                val generation = browseGeneration
+                mediaBrowseRows.removeAllViews()
+                mediaBrowseRows.addView(TextView(this@MainActivity).apply {
+                    text = "Clearing browsing access…"
+                })
                 val desktop = trustedStore.current()
                 worker.execute {
                     try {
@@ -449,23 +436,72 @@ class MainActivity : Activity() {
                             count to !catalog.pendingDesktopClear()
                         }
                         runOnUiThread {
-                            status.text = "Released access to $cleared selected item(s). " +
+                            val message = "Released access to $cleared selected item(s). " +
                                 (if (desktopCleared) "Desktop catalog cleared."
                                 else "Desktop catalog removal will sync when connected.")
+                            if (generation == browseGeneration) {
+                                mediaBrowseRows.removeAllViews()
+                                mediaBrowseRows.addView(TextView(this@MainActivity).apply {
+                                    text = message
+                                })
+                                status.text = message
+                            }
                             isEnabled = true
                         }
                     } catch (failure: Exception) {
                         runOnUiThread {
-                            status.text = "Could not clear selected access: " +
-                                (failure.message ?: "storage error")
+                            if (generation == browseGeneration) {
+                                val message = "Could not clear selected access: " +
+                                    (failure.message ?: "storage error")
+                                mediaBrowseRows.removeAllViews()
+                                mediaBrowseRows.addView(TextView(this@MainActivity).apply {
+                                    text = message
+                                })
+                                status.text = message
+                            }
                             isEnabled = true
                         }
                     }
                 }
             }
         })
-        transferRows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        column.addView(transferRows)
+        column.addView(TextView(this).apply {
+            text = "Import originals to desktop now"
+            textSize = 18f
+        })
+        column.addView(TextView(this).apply {
+            text = "This sends original files immediately and asks for desktop approval."
+        })
+        column.addView(Button(this).apply {
+            text = "Send photos to desktop now"
+            setOnClickListener {
+                if (!localNetworkReady()) return@setOnClickListener
+                if (trustedStore.current() == null) {
+                    status.text = "Pair a desktop first"
+                    return@setOnClickListener
+                }
+                mediaImportRows.removeAllViews()
+                mediaImportRows.addView(TextView(this@MainActivity).apply {
+                    text = "Waiting for immediate import selection…"
+                })
+                if (Build.VERSION.SDK_INT >= 33) {
+                    val limit = minOf(2, MediaStore.getPickImagesMaxLimit())
+                    startActivityForResult(Intent(MediaStore.ACTION_PICK_IMAGES).apply {
+                        if (limit > 1) putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, limit)
+                    }, REQUEST_PHOTOS)
+                } else {
+                    startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "*/*"
+                        putExtra(Intent.EXTRA_MIME_TYPES,
+                            arrayOf("image/*", "video/*"))
+                        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                    }, REQUEST_PHOTOS)
+                }
+            }
+        })
+        mediaImportRows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        column.addView(mediaImportRows)
         column.addView(TextView(this).apply {
             text = "Files from desktop"; textSize = 18f
         })
@@ -573,11 +609,27 @@ class MainActivity : Activity() {
             }
             return
         }
-        if ((requestCode != REQUEST_DOCUMENTS && requestCode != REQUEST_PHOTOS
-                && requestCode != REQUEST_BROWSE_MEDIA)
-            || resultCode != RESULT_OK || data == null)
+        if (requestCode != REQUEST_DOCUMENTS && requestCode != REQUEST_PHOTOS
+            && requestCode != REQUEST_BROWSE_MEDIA)
             return
+        if (resultCode != RESULT_OK || data == null) {
+            val target = when (requestCode) {
+                REQUEST_BROWSE_MEDIA -> mediaBrowseRows
+                REQUEST_PHOTOS -> mediaImportRows
+                else -> transferRows
+            }
+            target.removeAllViews()
+            if (requestCode == REQUEST_BROWSE_MEDIA || requestCode == REQUEST_PHOTOS)
+                target.addView(TextView(this).apply {
+                    text = if (requestCode == REQUEST_BROWSE_MEDIA)
+                        "No photos chosen for desktop browsing"
+                    else "No photos chosen for immediate import"
+                })
+            return
+        }
         if (requestCode == REQUEST_BROWSE_MEDIA) {
+            mediaBrowseRows.removeAllViews()
+            val generation = browseGeneration
             val desktop = trustedStore.current() ?: return
             val selected = mutableListOf<Uri>()
             data.clipData?.let { clip ->
@@ -585,11 +637,17 @@ class MainActivity : Activity() {
                     selected.add(clip.getItemAt(index).uri)
             }
             if (selected.isEmpty()) data.data?.let(selected::add)
+            if (selected.isEmpty()) {
+                mediaBrowseRows.addView(TextView(this).apply {
+                    text = "No photos chosen for desktop browsing"
+                })
+                return
+            }
             for (uri in selected) {
                 val progress = TextView(this).apply {
                     text = "Preparing selected media preview…"
                 }
-                transferRows.addView(progress)
+                mediaBrowseRows.addView(progress)
                 try {
                     contentResolver.takePersistableUriPermission(uri,
                         Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -611,11 +669,13 @@ class MainActivity : Activity() {
                             selectedItem
                         }
                         runOnUiThread {
-                            progress.text = "${item.fileName}: available for desktop browsing"
+                            if (generation == browseGeneration)
+                                progress.text = "${item.fileName}: available for desktop browsing"
                         }
                     } catch (failure: Exception) {
                         runOnUiThread {
-                            progress.text = "Selected media: ${failure.message ?: "cannot share preview"}"
+                            if (generation == browseGeneration)
+                                progress.text = "Selected media: ${failure.message ?: "cannot share preview"}"
                         }
                     }
                 }
@@ -623,13 +683,20 @@ class MainActivity : Activity() {
             return
         }
         val purpose = if (requestCode == REQUEST_PHOTOS) "photo" else "file"
+        val targetRows = if (purpose == "photo") mediaImportRows else transferRows
+        targetRows.removeAllViews()
         val selected = mutableListOf<Uri>()
         data.clipData?.let { clip ->
             for (index in 0 until minOf(clip.itemCount, 2))
                 selected.add(clip.getItemAt(index).uri)
         }
         if (selected.isEmpty()) data.data?.let(selected::add)
-        if (selected.isEmpty()) return
+        if (selected.isEmpty()) {
+            if (purpose == "photo") targetRows.addView(TextView(this).apply {
+                text = "No photos chosen for immediate import"
+            })
+            return
+        }
         for (uri in selected) {
             val progress = TextView(this).apply {
                 text = if (purpose == "photo") "Preparing selected media…"
@@ -638,8 +705,8 @@ class MainActivity : Activity() {
             val retry = Button(this).apply {
                 text = "Retry transfer"; visibility = Button.GONE
             }
-            transferRows.addView(progress)
-            transferRows.addView(retry)
+            targetRows.addView(progress)
+            targetRows.addView(retry)
             worker.execute {
                 try {
                     val prepared = PairingClient().prepareDocument(this, uri, purpose)
