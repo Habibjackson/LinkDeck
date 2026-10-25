@@ -13,7 +13,8 @@ Android 16 phone and Ubuntu 26.04 GNOME host have completed these paths:
 - Desktop-to-Android file delivery through a device-scoped queue, private
   resumable download, SHA-256 verification, pending MediaStore publication,
   read-back verification, and acknowledgement. One generated file was saved
-  on the phone with matching SHA-256.
+  on the phone with matching SHA-256. The phone has a user-triggered cleanup
+  control for incomplete private downloads.
 
 Automated Qt tests cover protocol framing, identity, repository state,
 incoming transfer resume, outgoing transfer offset and device isolation,
@@ -31,8 +32,8 @@ for the physical test record.
    restored. Android 10–13 discovery now holds a short-lived Wi-Fi multicast
    lock as required on older platform releases.
 2. Exercise both transfer directions with large files, interruption, disk
-   pressure, and two concurrent jobs on physical devices. Add user-controlled
-   cleanup of abandoned phone-private partials and destination configuration.
+   pressure, and two concurrent jobs on physical devices. Add destination
+   configuration for received phone files.
 3. Decide whether the Android system picker satisfies the MVP's selected-media
    browsing journey. If desktop-side remote browsing is required, add a
    permission-scoped catalog, paged thumbnails, and on-demand originals.

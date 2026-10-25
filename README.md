@@ -21,7 +21,9 @@ address fails, while retaining the certificate pin; changed-network and boot
 behavior need physical tests.
 Desktop-to-phone text waits in a per-device queue until the phone app fetches
 it and the user taps Copy. Phone-to-desktop text arrives immediately.
-Persistent mobile transfer jobs, configurable phone file destinations, remote
+The phone can discard incomplete private downloads without touching verified
+files awaiting acknowledgement. Persistent mobile transfer jobs, configurable
+phone file destinations, remote
 phone-photo browsing,
 notification actions, messaging, and calls are not implemented. The UI hides
 unsupported controls. Cellular call support

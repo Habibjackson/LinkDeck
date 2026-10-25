@@ -72,7 +72,8 @@ class PairingClient {
         digest.digest().joinToString("") { "%02x".format(it) }
 
     fun downloadDesktopFile(context: Context, desktop: TrustedDesktop,
-        file: DesktopFile, onProgress: (Long, Long) -> Unit): File {
+        file: DesktopFile, onProgress: (Long, Long) -> Unit): File =
+        PhoneDownloadCache.duringDownload {
         val directory = File(context.getExternalFilesDir(null) ?: context.filesDir,
             "incoming")
         require(directory.isDirectory || directory.mkdirs()) { "Cannot prepare private inbox" }
@@ -82,7 +83,7 @@ class PairingClient {
         if (ready.isFile && ready.length() == file.size) {
             val digest = MessageDigest.getInstance("SHA-256")
             digestFile(ready, digest)
-            if (hex(digest) == file.sha256) return ready
+            if (hex(digest) == file.sha256) return@duringDownload ready
             ready.delete()
         }
         if (partial.length() > file.size) partial.delete()
@@ -123,7 +124,13 @@ class PairingClient {
             error("Downloaded file failed SHA-256 verification")
         }
         require(partial.renameTo(ready)) { "Cannot finalize private download" }
-        return ready
+        ready
+    }
+
+    internal fun clearIncompleteDownloads(context: Context): PhoneDownloadCache.Cleared {
+        val directory = File(context.getExternalFilesDir(null) ?: context.filesDir,
+            "incoming")
+        return PhoneDownloadCache.clearIncomplete(directory)
     }
 
     fun publishDesktopFile(context: Context, file: DesktopFile, ready: File): String {

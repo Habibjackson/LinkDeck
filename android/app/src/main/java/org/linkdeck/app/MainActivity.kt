@@ -371,6 +371,29 @@ class MainActivity : Activity() {
         })
         desktopFiles = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         column.addView(desktopFiles)
+        column.addView(Button(this).apply {
+            text = "Discard incomplete phone downloads"
+            setOnClickListener {
+                isEnabled = false
+                status.text = "Clearing incomplete phone downloads…"
+                worker.execute {
+                    try {
+                        val cleared = PairingClient().clearIncompleteDownloads(this@MainActivity)
+                        runOnUiThread {
+                            status.text = "Discarded ${cleared.files} incomplete download(s) " +
+                                "and freed ${cleared.bytes} bytes"
+                            isEnabled = true
+                        }
+                    } catch (failure: Exception) {
+                        runOnUiThread {
+                            status.text = "Cannot clear incomplete downloads: " +
+                                (failure.message ?: "storage error")
+                            isEnabled = true
+                        }
+                    }
+                }
+            }
+        })
         readPairingLink(intent)
         readSharedIntent(intent)
         if (trustedStore.current() != null && trustedStore.autoConnectEnabled()
