@@ -10,3 +10,4 @@
 *.user
 *.swp
 *.part
+/dist/
