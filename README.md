@@ -8,8 +8,10 @@ revocation, DNS-SD advertisement/discovery, foreground Android reconnection,
 user-initiated text/link sharing in both directions, selected Android notification forwarding,
 and approved Android-to-Linux file sending from the system document picker.
 The Android photo picker can send user-selected images and videos into dated
-desktop import folders; the Photos page shows locally imported media. The
-desktop can also queue a selected file for a phone to download and save in
+desktop import folders. A separate document picker retains access to explicitly
+selected phone media and shows bounded previews on the desktop; the user can
+request an original from that catalog. The Photos page shows locally imported
+media. The desktop can also queue a selected file for a phone to download and save in
 `Downloads/LinkDeck`.
 The desktop stores notification history with an adjustable retention period and
 shows privacy-safe native alerts. The desktop also has a tested safe
@@ -27,7 +29,7 @@ Desktop-to-phone text waits in a per-device queue until the phone app fetches
 it and the user taps Copy. Phone-to-desktop text arrives immediately.
 The phone can discard incomplete private downloads without touching verified
 files awaiting acknowledgement. Persistent mobile transfer jobs, configurable
-phone file destinations, remote phone-photo browsing, notification actions,
+phone file destinations, remote full-resolution previews, notification actions,
 messaging, and calls are not implemented. The UI hides unsupported controls.
 Cellular call support
 remains gated on a real HFP audio/control test; a connected phone without a
@@ -35,7 +37,7 @@ test call does not pass that gate. iOS requires a Mac and physical iPhone.
 
 ## Desktop build
 
-The tested host is Ubuntu 26.04 with Qt 6.11.1, GCC 15, and CMake 4.2. The
+The tested host is Ubuntu 26.04 with Qt 6.10.2 and 6.11.1, GCC 15, and CMake 4.2. The
 minimum Qt version is 6.10. Required development dependencies are Qt Concurrent, Core,
 DBus, Network, Qml, Quick, Sql, Test, and Widgets; OpenSSL; QtKeychain;
 libqrencode; and the Qt SQLite plugin. Avahi is used for DNS-SD when available;
@@ -54,9 +56,11 @@ D-Bus. Closing the window does not stop the daemon. The desktop QR code opens
 LinkDeck on Android; users can also paste the invitation text in the phone app.
 An installed build adds a D-Bus activation entry for on-demand daemon startup
 and a systemd user unit. Enable `linkdeckd.service` in the user session for
-automatic startup at login; distribution packaging and upgrade testing remain
-release work. The local build uses Qt 6.11 from the developer's home directory,
-so the staged install is an activation test, not a portable DEB.
+automatic startup at login. An Ubuntu 26.04 DEB can be built with
+`cpack --config build/CPackConfig.cmake -G DEB`; it must be configured and built
+against the distribution's Qt 6.10 development packages, not the local Qt 6.11
+toolchain. The package has passed dependency resolution simulation, but clean
+installation and upgrade tests remain release work.
 
 ## Android build
 
@@ -70,8 +74,9 @@ cd android
 The debug APK is for local testing. It requests internet and, on API 37+, local
 network access. Notification forwarding is off until the user grants listener
 access in Android settings, enables forwarding, and selects source apps in
-LinkDeck. The system photo picker grants selected-media access; no SMS,
-call-log, or broad storage permission is requested. A generated image completed
+LinkDeck. The system photo picker grants one-time import access, while the
+document picker grants revocable access to selected items for desktop browsing;
+no SMS, call-log, or broad storage permission is requested. A generated image completed
 a physical-device import; the desktop protocol test also covers approval,
 cataloging, and duplicate rejection.
 

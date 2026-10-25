@@ -24,3 +24,19 @@ install(FILES ${CMAKE_CURRENT_BINARY_DIR}/linkdeckd.service DESTINATION lib/syst
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/org.linkdeck.Service1.service
     DESTINATION ${CMAKE_INSTALL_DATADIR}/dbus-1/services)
 install(FILES packaging/deb/linkdeck.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/linkdeck)
+install(FILES packaging/deb/copyright DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/linkdeck)
+
+set(CPACK_GENERATOR DEB)
+set(CPACK_PACKAGE_NAME linkdeck)
+set(CPACK_PACKAGE_VENDOR "LinkDeck contributors")
+set(CPACK_PACKAGE_CONTACT "LinkDeck contributors")
+set(CPACK_PACKAGE_DESCRIPTION_SUMMARY
+    "Private local-network phone companion for Linux")
+set(CPACK_DEBIAN_FILE_NAME DEB-DEFAULT)
+set(CPACK_DEBIAN_PACKAGE_MAINTAINER "LinkDeck contributors")
+set(CPACK_DEBIAN_PACKAGE_SECTION utils)
+set(CPACK_DEBIAN_PACKAGE_DEPENDS
+    "libc6, libstdc++6, libssl3t64, libqt6core6t64 (>= 6.10), libqt6concurrent6 (>= 6.10), libqt6dbus6 (>= 6.10), libqt6gui6 (>= 6.10), libqt6network6 (>= 6.10), libqt6qml6 (>= 6.10), libqt6quick6 (>= 6.10), libqt6sql6 (>= 6.10), libqt6widgets6 (>= 6.10), libqt6keychain1 (>= 0.15), libqrencode4, libqt6sql6-sqlite, qml6-module-qtquick, qml6-module-qtquick-layouts, qml6-module-qtquick-templates, qt6-qpa-plugins")
+set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "avahi-daemon")
+include(CPack)

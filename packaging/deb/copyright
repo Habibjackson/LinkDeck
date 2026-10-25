@@ -1,0 +1,9 @@
+LinkDeck
+Copyright 2026 LinkDeck contributors
+
+LinkDeck's own source code is licensed under Apache-2.0. The complete text is
+installed as /usr/share/doc/linkdeck/LICENSE.
+
+Qt, QtKeychain, libqrencode, OpenSSL, and other system dependencies are not
+bundled into this package. Their Ubuntu packages carry their respective
+copyright and license notices.

@@ -14,7 +14,10 @@ Android 16 phone and Ubuntu 26.04 GNOME host have completed these paths:
   folder, with an indexed local gallery and duplicate-hash rejection.
 - A permission-scoped desktop browsing catalog for explicitly selected phone
   media, with bounded JPEG thumbnails and paged local display. Originals remain
-  on the phone until separately imported. One physical picker selection reached
+  on the phone until separately imported. The desktop can now queue a selected
+  original for the phone to send through the checked photo transfer path; this
+  request path has passed loopback TLS tests and awaits physical validation.
+  One physical picker selection reached
   the desktop catalog; the preview was not opened because the returned Android
   file name differed from the generated fixture. After the phone clear action,
   the desktop catalog had zero rows and the phone's saved selection list and
@@ -33,6 +36,11 @@ protocol fixtures, exact frame reads, and safe partial-download cleanup.
 The staged desktop install passed an isolated D-Bus activation test and
 `systemd-analyze verify` for its user unit. See `docs/feasibility/hardware.md`
 for the physical test record.
+An Ubuntu 26.04 Qt 6.10.2 build passes all seven desktop tests. CPack produces
+a native DEB with the two binaries, D-Bus activation file, systemd user unit,
+and desktop launcher; `apt-get -s install` resolves its declared runtime and
+QML dependencies. The extracted package UI also loads offscreen with Ubuntu's
+Qt 6.10 QML modules. Clean installation and upgrade testing are still pending.
 
 ## Remaining Android MVP work, in dependency order
 
@@ -47,11 +55,11 @@ for the physical test record.
 2. Exercise both transfer directions with large files, interruption, disk
    pressure, and two concurrent jobs on physical devices. Add destination
    configuration for received phone files.
-3. Add on-demand original preview/import from the desktop with revoked-grant
-   handling, then validate full photo browsing and clear-access behavior on a
-   physical phone.
-4. Build a distributable DEB with supported Qt runtime dependencies, upgrade
-   migrations, GNOME/KDE tray behavior,
+3. Validate desktop-requested original import, changed or revoked phone grants,
+   and preview behavior on a physical phone. Add remote full-resolution preview
+   without forcing a permanent import.
+4. Validate the new DEB on a clean GNOME/KDE installation, upgrade
+   migrations, tray behavior,
    accessibility, security fault tests, and dependency license inventory.
 
 Cellular controls remain behind a real HFP audio/control call test. No such
