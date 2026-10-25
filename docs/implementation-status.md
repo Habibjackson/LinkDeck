@@ -67,7 +67,8 @@ need an installed-package test.
    without forcing a permanent import.
 4. Validate the new DEB on a clean GNOME/KDE installation, upgrade
    migrations, tray behavior,
-   accessibility, security fault tests, and dependency license inventory.
+   accessibility, security fault tests, and the final dependency license
+   inventory. A provisional desktop inventory is in `docs/dependency-inventory.md`.
 
 Cellular controls remain behind a real HFP audio/control call test. No such
 test has been possible yet. VoIP controls, full SMS, broad-library sync, iOS,

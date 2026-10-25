@@ -7,3 +7,8 @@ installed as /usr/share/doc/linkdeck/LICENSE.
 Qt, QtKeychain, libqrencode, OpenSSL, and other system dependencies are not
 bundled into this package. Their Ubuntu packages carry their respective
 copyright and license notices.
+
+This application uses dynamically linked Qt 6 under the LGPL version 3 option.
+See /usr/share/doc/libqt6core6t64/copyright and
+/usr/share/common-licenses/LGPL-3 on Ubuntu 26.04. LinkDeck uses compatible
+Qt shared libraries supplied separately by the distribution.

@@ -953,6 +953,21 @@ Window {
                                 color: Theme.secondaryText
                                 wrapMode: Text.WordWrap
                             }
+                            Text {
+                                text: qsTr("About and licenses")
+                                color: Theme.text
+                                font.family: Theme.fontFamily
+                                font.pointSize: 17
+                                font.weight: Font.DemiBold
+                            }
+                            Text {
+                                width: Math.min(parent.width, 560)
+                                text: qsTr("LinkDeck source: Apache-2.0. This application uses dynamically linked Qt 6 under LGPLv3. Package license files are installed in /usr/share/doc/linkdeck.")
+                                color: Theme.secondaryText
+                                font.family: Theme.fontFamily
+                                font.pointSize: 10
+                                wrapMode: Text.WordWrap
+                            }
                         }
                     }
 
