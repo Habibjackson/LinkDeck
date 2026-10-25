@@ -15,6 +15,9 @@
 #include <QSslError>
 #include <QSslKey>
 #include <QSslSocket>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <QStorageInfo>
 #include <QTimer>
 #include <QTimeZone>
@@ -608,8 +611,33 @@ void NetworkServer::handleFrame(QSslSocket *socket, const protocol::Envelope &fr
                 QStringLiteral("Desktop source changed; queue it again"));
             return;
         }
+        const QByteArray sourcePath = QFile::encodeName(file->path);
+        const int descriptor = ::open(sourcePath.constData(),
+            O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+        struct stat openedInfo {};
+        const QString openedPath = descriptor >= 0
+            ? QFileInfo(QStringLiteral("/proc/self/fd/%1").arg(descriptor)).symLinkTarget()
+            : QString();
+        const bool unchanged = descriptor >= 0 && ::fstat(descriptor, &openedInfo) == 0
+            && S_ISREG(openedInfo.st_mode) && openedInfo.st_size == file->size
+            && qint64(openedInfo.st_mtim.tv_sec) * 1000
+                + openedInfo.st_mtim.tv_nsec / 1000000 == file->modifiedMs
+            && openedPath == file->path;
+        if (!unchanged) {
+            if (descriptor >= 0)
+                ::close(descriptor);
+            sendError(socket, frame.id, QStringLiteral("CONFLICT"),
+                QStringLiteral("Desktop source changed; queue it again"));
+            return;
+        }
         const auto source = QSharedPointer<QFile>::create(file->path);
-        if (!source->open(QIODevice::ReadOnly) || source->size() != file->size
+        if (!source->open(descriptor, QIODevice::ReadOnly, QFileDevice::AutoCloseHandle)) {
+            ::close(descriptor);
+            sendError(socket, frame.id, QStringLiteral("RETRY_LATER"),
+                QStringLiteral("Cannot read desktop source"));
+            return;
+        }
+        if (source->size() != file->size
             || !source->seek(qint64(offsetNumber))) {
             sendError(socket, frame.id, QStringLiteral("RETRY_LATER"),
                 QStringLiteral("Cannot read desktop source"));

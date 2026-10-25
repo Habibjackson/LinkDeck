@@ -15,6 +15,8 @@ The desktop stores notification history with an adjustable retention period and
 shows privacy-safe native alerts. The desktop also has a tested safe
 incoming-file receiver with resumable partial files and atomic publication.
 The Linux Settings screen can choose or reset the incoming-file folder.
+Queued desktop files are opened without following a final symlink and checked
+against the selected canonical path before bytes are sent.
 
 The application is **in development**. Background reconnect works on the
 tested phone and LAN. Android now retries DNS-SD discovery when a saved

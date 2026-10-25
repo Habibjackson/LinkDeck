@@ -16,7 +16,8 @@ Android 16 phone and Ubuntu 26.04 GNOME host have completed these paths:
   resumable download, SHA-256 verification, pending MediaStore publication,
   read-back verification, and acknowledgement. One generated file was saved
   on the phone with matching SHA-256. The phone has a user-triggered cleanup
-  control for incomplete private downloads.
+  control for incomplete private downloads. The desktop verifies the opened
+  source path and descriptor before streaming a queued file.
 
 Automated Qt tests cover protocol framing, identity, repository state,
 incoming transfer resume, outgoing transfer offset and device isolation,

@@ -6,6 +6,7 @@
 #include <QCryptographicHash>
 #include <QDate>
 #include <QDateTime>
+#include <QDir>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QSignalSpy>
@@ -594,6 +595,51 @@ void NetworkPairingTest::outgoingFileIsDeviceScopedAndStreamsFromOffset()
     get.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
     get.body.insert(QStringLiteral("fileId"), changedId);
     get.body.insert(QStringLiteral("offset"), 0);
+    aAgain.write(protocol::encodeFrame(get));
+    QTRY_VERIFY_WITH_TIMEOUT(aAgain.bytesAvailable() > 0, 3000);
+    frames.clear();
+    QVERIFY(decoderAgain.feed(aAgain.readAll(), &frames, &error));
+    QCOMPARE(frames.front().kind, QStringLiteral("error"));
+    QCOMPARE(frames.front().body.value(QStringLiteral("code")).toString(),
+        QStringLiteral("CONFLICT"));
+
+    // A writable parent can be replaced with a symlink after queueing. The
+    // final filename is still a regular file, so checking isSymLink on it is
+    // insufficient; the opened descriptor must resolve to the queued path.
+    QDir root(directory.path());
+    QVERIFY(root.mkdir(QStringLiteral("selected")));
+    QVERIFY(root.mkdir(QStringLiteral("alternate")));
+    const QString selectedDir = directory.filePath(QStringLiteral("selected"));
+    const QString selectedPath = QDir(selectedDir).filePath(QStringLiteral("picked.txt"));
+    const QString alternateDir = directory.filePath(QStringLiteral("alternate"));
+    const QString alternatePath = QDir(alternateDir).filePath(QStringLiteral("picked.txt"));
+    const QByteArray selectedBytes("private selected bytes");
+    QFile selected(selectedPath);
+    QVERIFY(selected.open(QIODevice::WriteOnly));
+    QCOMPARE(selected.write(selectedBytes), selectedBytes.size());
+    QVERIFY(selected.flush());
+    QVERIFY(selected.setFileTime(QDateTime::fromSecsSinceEpoch(1700000000),
+        QFileDevice::FileModificationTime));
+    selected.close();
+    const QDateTime selectedTime = QFileInfo(selectedPath).lastModified();
+    const QString repointedId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    QVERIFY(repository.queueOutgoingFile({repointedId, idA, selectedPath,
+        QStringLiteral("picked.txt"), selectedBytes.size(),
+        QString::fromLatin1(QCryptographicHash::hash(selectedBytes,
+            QCryptographicHash::Sha256).toHex()), selectedTime.toMSecsSinceEpoch(), {}}));
+    QFile alternate(alternatePath);
+    QVERIFY(alternate.open(QIODevice::WriteOnly));
+    QCOMPARE(alternate.write(QByteArray(selectedBytes.size(), 'z')),
+        selectedBytes.size());
+    QVERIFY(alternate.flush());
+    QVERIFY(alternate.setFileTime(selectedTime, QFileDevice::FileModificationTime));
+    alternate.close();
+    QVERIFY(root.rename(QStringLiteral("selected"), QStringLiteral("selected-old")));
+    QVERIFY(QFile::link(alternateDir, selectedDir));
+    QCOMPARE(QFileInfo(selectedPath).lastModified().toMSecsSinceEpoch(),
+        selectedTime.toMSecsSinceEpoch());
+    get.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    get.body.insert(QStringLiteral("fileId"), repointedId);
     aAgain.write(protocol::encodeFrame(get));
     QTRY_VERIFY_WITH_TIMEOUT(aAgain.bytesAvailable() > 0, 3000);
     frames.clear();
