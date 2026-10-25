@@ -49,6 +49,13 @@ class DesktopConnectionService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        if (intent?.action == ACTION_RECONNECT) {
+            if (!TrustedDesktopStore(this).autoConnectEnabled()) {
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            socket?.close()
+        }
         if (running.compareAndSet(false, true))
             worker.execute(::connectionLoop)
         return START_STICKY
@@ -192,6 +199,7 @@ class DesktopConnectionService : Service() {
 
     companion object {
         const val ACTION_STOP = "org.linkdeck.app.STOP_CONNECTION"
+        const val ACTION_RECONNECT = "org.linkdeck.app.RECONNECT"
         private const val CHANNEL = "linkdeck-connection"
         private const val NOTIFICATION_ID = 1
     }

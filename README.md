@@ -18,7 +18,8 @@ incoming-file receiver with resumable partial files and atomic publication.
 The application is **in development**. Background reconnect works on the
 tested phone and LAN. Android now retries DNS-SD discovery when a saved
 address fails, while retaining the certificate pin; changed-network and boot
-behavior need physical tests.
+behavior need physical tests. A paired phone can also verify and save a manual
+desktop address when multicast discovery is blocked.
 Desktop-to-phone text waits in a per-device queue until the phone app fetches
 it and the user taps Copy. Phone-to-desktop text arrives immediately.
 The phone can discard incomplete private downloads without touching verified

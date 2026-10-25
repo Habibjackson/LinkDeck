@@ -108,6 +108,56 @@ class MainActivity : Activity() {
                 }
             }
         })
+        column.addView(Button(this).apply {
+            text = "Update paired desktop address"
+            setOnClickListener {
+                if (!localNetworkReady()) return@setOnClickListener
+                val trusted = trustedStore.current()
+                if (trusted == null) {
+                    status.text = "Pair a desktop first"
+                    return@setOnClickListener
+                }
+                val host = manualHost.text.toString().trim()
+                if (!PairingCode.validHost(host)) {
+                    status.text = "Enter a valid desktop address first"
+                    return@setOnClickListener
+                }
+                isEnabled = false
+                status.text = "Verifying paired desktop at new address…"
+                worker.execute {
+                    var saved = false
+                    try {
+                        PairingClient().checkConnection(trusted.copy(host = host))
+                        check(trustedStore.updateEndpoint(trusted, host, trusted.port)) {
+                            "Paired desktop changed during verification"
+                        }
+                        saved = true
+                        runOnUiThread {
+                            try {
+                                if (trustedStore.autoConnectEnabled()) {
+                                    startForegroundService(Intent(this@MainActivity,
+                                        DesktopConnectionService::class.java)
+                                        .setAction(DesktopConnectionService.ACTION_RECONNECT))
+                                    status.text = "Verified desktop address updated"
+                                } else {
+                                    status.text = "Verified address saved; connect when ready"
+                                }
+                            } catch (failure: RuntimeException) {
+                                status.text = "Address saved, but background connection could not start"
+                            } finally {
+                                isEnabled = true
+                            }
+                        }
+                    } catch (failure: Exception) {
+                        runOnUiThread {
+                            status.text = if (saved) "Address saved, but automatic reconnect failed"
+                                else "Address not saved: ${failure.message ?: "verification failed"}"
+                            isEnabled = true
+                        }
+                    }
+                }
+            }
+        })
 
         pairingText = EditText(this).apply {
             hint = "Pairing QR text"

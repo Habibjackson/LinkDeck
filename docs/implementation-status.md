@@ -32,7 +32,8 @@ for the physical test record.
    inconclusive because Android restarted the notification-listener process
    while preferences were being changed; the original pairing metadata was
    restored. Android 10–13 discovery now holds a short-lived Wi-Fi multicast
-   lock as required on older platform releases.
+   lock as required on older platform releases. The paired-phone manual
+   address fallback also verifies the existing TLS pin before saving a change.
 2. Exercise both transfer directions with large files, interruption, disk
    pressure, and two concurrent jobs on physical devices. Add destination
    configuration for received phone files.
