@@ -74,12 +74,14 @@ need an installed-package test.
    restored. Android 10–13 discovery now holds a short-lived Wi-Fi multicast
    lock as required on older platform releases. The paired-phone manual
    address fallback also verifies the existing TLS pin before saving a change.
+   Reopening the Android app now restarts its foreground connection service
+   when auto-connect is enabled, including after an app update stopped that
+   service; this lifecycle path still needs a physical reconnect observation.
 2. Exercise both transfer directions with large files, interruption, disk
    pressure, and two concurrent jobs on physical devices. Test the custom
    Android save folder on a provider that supports rename, plus grant loss.
 3. Validate desktop-requested original import, changed or revoked phone grants,
-   and preview behavior on a physical phone. Add remote full-resolution preview
-   without forcing a permanent import.
+   and temporary original-preview behavior on a physical phone.
 4. Validate the new DEB on a clean GNOME/KDE installation, upgrade
    migrations, tray behavior,
    accessibility, security fault tests, and the final dependency license

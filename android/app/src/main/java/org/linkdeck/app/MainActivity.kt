@@ -875,6 +875,15 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         selectedMediaCountStatus.text = selectedMediaCountLabel()
+        if (trustedStore.current() != null && trustedStore.autoConnectEnabled()
+            && (Build.VERSION.SDK_INT < 37 || checkSelfPermission(
+                "android.permission.ACCESS_LOCAL_NETWORK") == PackageManager.PERMISSION_GRANTED)) {
+            try {
+                startBackgroundConnection()
+            } catch (_: RuntimeException) {
+                status.text = "Background connection could not start; tap Keep connected"
+            }
+        }
         notificationAccessStatus.text = if (hasNotificationAccess())
             "Android notification access granted" else "Android notification access required"
         if (!hasNotificationAccess() && forwardingToggle.isChecked)
