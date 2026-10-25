@@ -151,6 +151,8 @@ public:
     QList<ImportedMedia> imports(int limit = 100) const;
     bool upsertSelectedMedia(const SelectedMedia &media);
     QList<SelectedMedia> selectedMedia(int offset, int limit) const;
+    std::optional<SelectedMedia> selectedMediaById(const QString &deviceId,
+        const QString &assetId) const;
     int selectedMediaCount(const QString &deviceId) const;
     bool hasSelectedMedia(const QString &deviceId, const QString &assetId) const;
     bool clearSelectedMedia(const QString &deviceId);

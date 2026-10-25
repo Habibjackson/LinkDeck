@@ -87,6 +87,12 @@ class SelectedMediaCatalog(private val context: Context) {
         "selected_media_catalog_v1", Context.MODE_PRIVATE)
         .getBoolean("pending_clear", false)
 
+    fun selectedCount(): Int = synchronized(prefsLock) {
+        val prefs = context.getSharedPreferences("selected_media_catalog_v1",
+            Context.MODE_PRIVATE)
+        JSONObject(prefs.getString("items", "{}") ?: "{}").length()
+    }
+
     fun uriForAsset(assetId: String): Uri? = synchronized(prefsLock) {
         val prefs = context.getSharedPreferences("selected_media_catalog_v1",
             Context.MODE_PRIVATE)

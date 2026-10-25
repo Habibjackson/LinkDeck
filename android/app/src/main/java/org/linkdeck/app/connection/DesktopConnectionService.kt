@@ -33,7 +33,7 @@ class DesktopConnectionService : Service() {
     private val running = AtomicBoolean(false)
     private val worker = Executors.newSingleThreadExecutor()
     private val importWorker = Executors.newSingleThreadExecutor()
-    private val activeImports = ConcurrentHashMap.newKeySet<String>()
+    private val activeMediaRequests = ConcurrentHashMap.newKeySet<String>()
     @Volatile private var socket: SSLSocket? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -105,6 +105,7 @@ class DesktopConnectionService : Service() {
                         val now = SystemClock.elapsedRealtime()
                         if (now - lastImportPoll >= 20_000) {
                             scheduleSelectedMediaImports(client, connected, desktop)
+                            scheduleSelectedMediaPreviews(client, connected, desktop)
                             lastImportPoll = now
                         }
                     }
@@ -131,24 +132,40 @@ class DesktopConnectionService : Service() {
 
     private fun scheduleSelectedMediaImports(client: PairingClient,
         connected: SSLSocket, desktop: TrustedDesktop) {
-        for (request in client.selectedMediaImportRequests(connected)) {
-            if (!activeImports.add(request.id)) continue
+        scheduleSelectedMediaRequests(client.selectedMediaImportRequests(connected),
+            client, desktop, "photo")
+    }
+
+    private fun scheduleSelectedMediaPreviews(client: PairingClient,
+        connected: SSLSocket, desktop: TrustedDesktop) {
+        scheduleSelectedMediaRequests(client.selectedMediaPreviewRequests(connected),
+            client, desktop, "preview")
+    }
+
+    private fun scheduleSelectedMediaRequests(requests: List<PairingClient.SelectedMediaRequest>,
+        client: PairingClient, desktop: TrustedDesktop, purpose: String) {
+        for (request in requests) {
+            if (!activeMediaRequests.add(request.id)) continue
             try {
                 importWorker.execute {
                     try {
                         val catalog = SelectedMediaCatalog(this)
                         val uri = catalog.uriForAsset(request.assetId)
                         if (uri == null) {
-                            client.reportSelectedMediaUnavailable(desktop,
-                                request.id, "PERMISSION_DENIED")
+                            reportMediaUnavailable(client, desktop, request.id,
+                                purpose, "PERMISSION_DENIED")
                             return@execute
                         }
                         val document = try {
-                            client.prepareDocument(this, uri, "photo")
+                            client.prepareDocument(this, uri, purpose)
                                 .copy(id = request.id, assetId = request.assetId)
+                        } catch (_: PairingClient.PreviewTooLargeException) {
+                            reportMediaUnavailable(client, desktop, request.id,
+                                purpose, "SIZE_LIMIT")
+                            return@execute
                         } catch (_: Exception) {
-                            client.reportSelectedMediaUnavailable(desktop,
-                                request.id, "NOT_FOUND")
+                            reportMediaUnavailable(client, desktop, request.id,
+                                purpose, "NOT_FOUND")
                             return@execute
                         }
                         client.sendDocument(this, desktop, document) { _, _ ->
@@ -158,15 +175,23 @@ class DesktopConnectionService : Service() {
                         }
                     } catch (failure: Exception) {
                         Log.w("LinkDeckConnection",
-                            "Selected media import ended: ${failure.javaClass.simpleName}")
+                            "Selected media request ended: ${failure.javaClass.simpleName}")
                     } finally {
-                        activeImports.remove(request.id)
+                        activeMediaRequests.remove(request.id)
                     }
                 }
             } catch (_: RuntimeException) {
-                activeImports.remove(request.id)
+                activeMediaRequests.remove(request.id)
             }
         }
+    }
+
+    private fun reportMediaUnavailable(client: PairingClient,
+        desktop: TrustedDesktop, requestId: String, purpose: String, code: String) {
+        if (purpose == "preview")
+            client.reportSelectedMediaPreviewUnavailable(desktop, requestId, code)
+        else
+            client.reportSelectedMediaUnavailable(desktop, requestId, code)
     }
 
     private fun connectWithRediscovery(client: PairingClient,

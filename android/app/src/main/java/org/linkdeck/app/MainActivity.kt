@@ -48,6 +48,7 @@ class MainActivity : Activity() {
     private lateinit var transferRows: LinearLayout
     private lateinit var mediaImportRows: LinearLayout
     private lateinit var mediaBrowseRows: LinearLayout
+    private lateinit var selectedMediaCountStatus: TextView
     private lateinit var desktopFiles: LinearLayout
     private lateinit var saveFolderStatus: TextView
     private lateinit var incomingShares: LinearLayout
@@ -253,6 +254,7 @@ class MainActivity : Activity() {
             setOnClickListener {
                 try {
                     SelectedMediaCatalog(this@MainActivity).clearLocalAccess()
+                    selectedMediaCountStatus.text = selectedMediaCountLabel()
                     trustedStore.clear()
                     startService(Intent(this@MainActivity, DesktopConnectionService::class.java)
                         .setAction(DesktopConnectionService.ACTION_STOP))
@@ -408,6 +410,10 @@ class MainActivity : Activity() {
         })
         mediaBrowseRows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         column.addView(mediaBrowseRows)
+        selectedMediaCountStatus = TextView(this).apply {
+            text = selectedMediaCountLabel()
+        }
+        column.addView(selectedMediaCountStatus)
         column.addView(Button(this).apply {
             text = "Clear selected photo browsing access"
             setOnClickListener {
@@ -444,6 +450,7 @@ class MainActivity : Activity() {
                                 mediaBrowseRows.addView(TextView(this@MainActivity).apply {
                                     text = message
                                 })
+                                selectedMediaCountStatus.text = selectedMediaCountLabel()
                                 status.text = message
                             }
                             isEnabled = true
@@ -669,11 +676,13 @@ class MainActivity : Activity() {
                             selectedItem
                         }
                         runOnUiThread {
+                            selectedMediaCountStatus.text = selectedMediaCountLabel()
                             if (generation == browseGeneration)
                                 progress.text = "${item.fileName}: available for desktop browsing"
                         }
                     } catch (failure: Exception) {
                         runOnUiThread {
+                            selectedMediaCountStatus.text = selectedMediaCountLabel()
                             if (generation == browseGeneration)
                                 progress.text = "Selected media: ${failure.message ?: "cannot share preview"}"
                         }
@@ -865,12 +874,16 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        selectedMediaCountStatus.text = selectedMediaCountLabel()
         notificationAccessStatus.text = if (hasNotificationAccess())
             "Android notification access granted" else "Android notification access required"
         if (!hasNotificationAccess() && forwardingToggle.isChecked)
             forwardingToggle.isChecked = false
         renderNotificationApps()
     }
+
+    private fun selectedMediaCountLabel(): String =
+        "Saved browsing selections: ${SelectedMediaCatalog(this).selectedCount()}"
 
     private fun hasNotificationAccess(): Boolean =
         getSystemService(NotificationManager::class.java).isNotificationListenerAccessGranted(

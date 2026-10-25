@@ -12,8 +12,11 @@
 #include <QSet>
 #include <QSharedPointer>
 #include <QSslServer>
+#include <QTemporaryDir>
 #include <QVariantMap>
 #include <QVariantList>
+
+#include <optional>
 
 namespace linkdeck {
 
@@ -39,6 +42,10 @@ public:
     std::optional<FileOffer> transferOffer(const QString &transferId) const;
     bool cancelOutgoingFile(const QString &deviceId, const QString &fileId);
     bool clearSelectedMedia(const QString &deviceId = {});
+    QString queueSelectedMediaPreview(const QString &deviceId,
+        const QString &assetId);
+    QVariantMap selectedMediaPreview(const QString &deviceId,
+        const QString &assetId) const;
 
 signals:
     void pendingPairingChanged();
@@ -53,6 +60,15 @@ signals:
     void outgoingFilesChanged();
 
 private:
+    struct PreviewRequest {
+        QString id;
+        QString deviceId;
+        QString assetId;
+        QString state;
+        QString path;
+        QString errorCode;
+    };
+
     struct Session {
         protocol::FrameDecoder decoder;
         QString fingerprint;
@@ -84,6 +100,7 @@ private:
     void sendError(QSslSocket *socket, const QString &requestId,
         const QString &code, const QString &message);
     void clearInvitation();
+    void clearPreview();
 
     DeviceRepository *m_repository;
     QString m_selectedPhotoRoot;
@@ -98,6 +115,8 @@ private:
     QString m_pendingRequestId;
     QString m_pendingName;
     QString m_pendingPlatform;
+    QTemporaryDir m_previewDirectory;
+    std::optional<PreviewRequest> m_preview;
 };
 
 } // namespace linkdeck

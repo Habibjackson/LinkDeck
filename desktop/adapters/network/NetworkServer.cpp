@@ -270,8 +270,18 @@ bool NetworkServer::approveTransfer(const QString &transferId,
     Session &session = it.value();
     const auto failApproval = [this, socket, &session, transferId](
         const QString &code, const QString &message) {
-        m_repository->updateTransfer(transferId, 0, QStringLiteral("failed"), {}, code);
-        if (!session.transferOffer.assetId.isEmpty()) {
+        if (session.transferOffer.purpose == QLatin1String("preview")) {
+            if (m_preview && m_preview->id == transferId) {
+                m_preview->state = QStringLiteral("failed");
+                m_preview->errorCode = code;
+                emit selectedMediaChanged();
+            }
+        } else {
+            m_repository->updateTransfer(transferId, 0,
+                QStringLiteral("failed"), {}, code);
+        }
+        if (session.transferOffer.purpose == QLatin1String("photo")
+            && !session.transferOffer.assetId.isEmpty()) {
             m_repository->updateSelectedMediaImport(session.deviceId, transferId,
                 QStringLiteral("failed"), code);
             emit selectedMediaChanged();
@@ -308,10 +318,13 @@ bool NetworkServer::approveTransfer(const QString &transferId,
     const QStorageInfo storage(destinationDirectory);
     const qint64 remaining = session.transferOffer.size - receiver->confirmedBytes();
     if (!storage.isValid() || !storage.isReady() || storage.bytesAvailable() < remaining) {
+        if (session.transferOffer.purpose == QLatin1String("preview"))
+            receiver->cancel();
         return failApproval(QStringLiteral("SIZE_LIMIT"),
             QStringLiteral("Not enough space for this file"));
     }
-    if (!m_repository->updateTransfer(transferId, receiver->confirmedBytes(),
+    if (session.transferOffer.purpose != QLatin1String("preview")
+        && !m_repository->updateTransfer(transferId, receiver->confirmedBytes(),
             QStringLiteral("receiving"), destinationDirectory)) {
         return failApproval(QStringLiteral("RETRY_LATER"),
             QStringLiteral("Cannot save transfer state"));
@@ -342,7 +355,15 @@ void NetworkServer::rejectTransfer(const QString &transferId)
     if (!socket || !m_sessions.contains(socket))
         return;
     Session &session = m_sessions[socket];
-    m_repository->updateTransfer(transferId, 0, QStringLiteral("declined"));
+    if (session.transferOffer.purpose == QLatin1String("preview")) {
+        if (m_preview && m_preview->id == transferId) {
+            m_preview->state = QStringLiteral("failed");
+            m_preview->errorCode = QStringLiteral("RETRY_LATER");
+            emit selectedMediaChanged();
+        }
+    } else {
+        m_repository->updateTransfer(transferId, 0, QStringLiteral("declined"));
+    }
     sendError(socket, session.transferRequestId, QStringLiteral("PERMISSION_DENIED"),
         QStringLiteral("Incoming file was declined"));
     session.transferAwaitingApproval = false;
@@ -366,6 +387,82 @@ bool NetworkServer::cancelOutgoingFile(const QString &deviceId, const QString &f
     return true;
 }
 
+QString NetworkServer::queueSelectedMediaPreview(const QString &deviceId,
+    const QString &assetId)
+{
+    const auto media = m_repository->selectedMediaById(deviceId, assetId);
+    if (!media || !media->mime.startsWith(QLatin1String("image/"))
+        || media->size > 64 * 1024 * 1024 || !m_previewDirectory.isValid())
+        return {};
+    if (m_preview && (m_preview->state == QLatin1String("queued")
+            || m_preview->state == QLatin1String("processing")))
+        return m_preview->deviceId == deviceId && m_preview->assetId == assetId
+            ? m_preview->id : QString();
+    if (m_preview && m_preview->state == QLatin1String("completed")
+        && m_preview->deviceId == deviceId && m_preview->assetId == assetId
+        && QFileInfo::exists(m_preview->path))
+        return m_preview->id;
+    clearPreview();
+    if (!QFile::setPermissions(m_previewDirectory.path(),
+            QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner))
+        return {};
+    m_preview = PreviewRequest{QUuid::createUuid().toString(QUuid::WithoutBraces),
+        deviceId, assetId, QStringLiteral("queued"), {}, {}};
+    const QString requestId = m_preview->id;
+    QTimer::singleShot(10 * 60 * 1000, this, [this, requestId]() {
+        if (!m_preview || m_preview->id != requestId
+            || m_preview->state == QLatin1String("failed"))
+            return;
+        QList<QSslSocket *> activeSockets;
+        for (auto it = m_sessions.begin(); it != m_sessions.end(); ++it) {
+            if (it->transferOffer.id != requestId)
+                continue;
+            if (it->receiver)
+                it->receiver->cancel();
+            it->transferAwaitingApproval = false;
+            it->transferReceiving = false;
+            m_pendingTransfers.remove(requestId);
+            activeSockets.append(it.key());
+        }
+        for (QSslSocket *socket : activeSockets)
+            socket->abort();
+        PreviewRequest expired = *m_preview;
+        clearPreview();
+        expired.state = QStringLiteral("failed");
+        expired.path.clear();
+        expired.errorCode = QStringLiteral("RETRY_LATER");
+        m_preview = expired;
+        emit selectedMediaChanged();
+        emit transfersChanged();
+    });
+    emit selectedMediaChanged();
+    return requestId;
+}
+
+QVariantMap NetworkServer::selectedMediaPreview(const QString &deviceId,
+    const QString &assetId) const
+{
+    if (!m_preview || m_preview->deviceId != deviceId
+        || m_preview->assetId != assetId)
+        return {};
+    return {{QStringLiteral("state"), m_preview->state},
+        {QStringLiteral("errorCode"), m_preview->errorCode},
+        {QStringLiteral("url"), m_preview->state == QLatin1String("completed")
+            && QFileInfo::exists(m_preview->path)
+                ? QUrl::fromLocalFile(m_preview->path).toString() : QString()}};
+}
+
+void NetworkServer::clearPreview()
+{
+    if (m_preview && !m_preview->path.isEmpty())
+        QFile::remove(m_preview->path);
+    QDir directory(m_previewDirectory.path());
+    for (const QFileInfo &entry : directory.entryInfoList(
+            QDir::Files | QDir::NoDotAndDotDot | QDir::Hidden))
+        QFile::remove(entry.absoluteFilePath());
+    m_preview.reset();
+}
+
 bool NetworkServer::clearSelectedMedia(const QString &deviceId)
 {
     QList<QSslSocket *> active;
@@ -382,10 +479,13 @@ bool NetworkServer::clearSelectedMedia(const QString &deviceId)
         session.transferAwaitingApproval = false;
         session.transferReceiving = false;
         m_pendingTransfers.remove(session.transferOffer.id);
-        m_repository->updateTransfer(session.transferOffer.id, 0,
-            QStringLiteral("declined"));
+        if (session.transferOffer.purpose != QLatin1String("preview"))
+            m_repository->updateTransfer(session.transferOffer.id, 0,
+                QStringLiteral("declined"));
         socket->abort();
     }
+    if (m_preview && (deviceId.isEmpty() || m_preview->deviceId == deviceId))
+        clearPreview();
     const bool cleared = deviceId.isEmpty()
         ? m_repository->clearAllSelectedMedia()
         : m_repository->clearSelectedMedia(deviceId);
@@ -432,10 +532,18 @@ void NetworkServer::onConnectionAvailable()
             if (session.photoHashReserved)
                 m_photoHashesInProgress.remove(session.transferOffer.sha256);
             if (session.transferAwaitingApproval || session.transferReceiving) {
-                m_repository->updateTransfer(transferId, session.receiver
-                    ? session.receiver->confirmedBytes() : 0,
-                    QStringLiteral("interrupted"));
-                if (!session.transferOffer.assetId.isEmpty()) {
+                if (session.transferOffer.purpose == QLatin1String("preview")) {
+                    if (m_preview && m_preview->id == transferId) {
+                        m_preview->state = QStringLiteral("queued");
+                        emit selectedMediaChanged();
+                    }
+                } else {
+                    m_repository->updateTransfer(transferId, session.receiver
+                        ? session.receiver->confirmedBytes() : 0,
+                        QStringLiteral("interrupted"));
+                }
+                if (session.transferOffer.purpose == QLatin1String("photo")
+                    && !session.transferOffer.assetId.isEmpty()) {
                     m_repository->updateSelectedMediaImport(session.deviceId, transferId,
                         QStringLiteral("queued"));
                     emit selectedMediaChanged();
@@ -485,7 +593,8 @@ void NetworkServer::onReadyRead(QSslSocket *socket)
             const qint64 confirmed = it->receiver->confirmedBytes();
             if (confirmed - it->lastCheckpoint >= 4 * 1024 * 1024
                 || confirmed == it->transferOffer.size) {
-                if (!m_repository->updateTransfer(it->transferOffer.id, confirmed,
+                if (it->transferOffer.purpose != QLatin1String("preview")
+                    && !m_repository->updateTransfer(it->transferOffer.id, confirmed,
                         QStringLiteral("receiving"))) {
                     sendError(socket, it->transferRequestId,
                         QStringLiteral("RETRY_LATER"),
@@ -729,6 +838,56 @@ void NetworkServer::handleFrame(QSslSocket *socket, const protocol::Envelope &fr
         return;
     }
     if (session.helloReceived && frame.kind == QLatin1String("request")
+        && frame.operation == QLatin1String("media.preview.list")) {
+        if (!session.capabilities.contains(QStringLiteral("media.selected"))
+            || !session.capabilities.contains(QStringLiteral("transfer.send"))) {
+            sendError(socket, frame.id, QStringLiteral("CAPABILITY_UNAVAILABLE"),
+                QStringLiteral("Selected media preview is unavailable"));
+            return;
+        }
+        QJsonArray requests;
+        if (m_preview && m_preview->deviceId == session.deviceId
+            && m_preview->state == QLatin1String("queued")) {
+            requests.append(QJsonObject{{QStringLiteral("id"), m_preview->id},
+                {QStringLiteral("assetId"), m_preview->assetId}});
+        }
+        protocol::Envelope response;
+        response.kind = QStringLiteral("response");
+        response.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        response.requestId = frame.id;
+        response.body = {{QStringLiteral("requests"), requests}};
+        send(socket, response);
+        return;
+    }
+    if (session.helloReceived && frame.kind == QLatin1String("request")
+        && frame.operation == QLatin1String("media.preview.fail")) {
+        if (!session.capabilities.contains(QStringLiteral("media.selected"))) {
+            sendError(socket, frame.id, QStringLiteral("CAPABILITY_UNAVAILABLE"),
+                QStringLiteral("Selected media preview is unavailable"));
+            return;
+        }
+        const QString id = frame.body.value(QStringLiteral("id")).toString();
+        const QString code = frame.body.value(QStringLiteral("code")).toString();
+        if (!m_preview || m_preview->deviceId != session.deviceId
+            || m_preview->id != id || m_preview->state != QLatin1String("queued")
+            || (code != QLatin1String("NOT_FOUND")
+                && code != QLatin1String("PERMISSION_DENIED")
+                && code != QLatin1String("SIZE_LIMIT"))) {
+            sendError(socket, frame.id, QStringLiteral("INVALID_REQUEST"),
+                QStringLiteral("Unknown selected media preview"));
+            return;
+        }
+        m_preview->state = QStringLiteral("failed");
+        m_preview->errorCode = code;
+        protocol::Envelope response;
+        response.kind = QStringLiteral("response");
+        response.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        response.requestId = frame.id;
+        send(socket, response);
+        emit selectedMediaChanged();
+        return;
+    }
+    if (session.helloReceived && frame.kind == QLatin1String("request")
         && frame.operation == QLatin1String("transfer.outgoing.list")) {
         if (!session.capabilities.contains(QStringLiteral("transfer.receive"))) {
             sendError(socket, frame.id, QStringLiteral("CAPABILITY_UNAVAILABLE"),
@@ -884,11 +1043,22 @@ void NetworkServer::handleFrame(QSslSocket *socket, const protocol::Envelope &fr
             || (offer.purpose == QLatin1String("photo")
                 && (!captureDate.isValid() || captureDate.year() < 2000
                     || captureDate > QDate::currentDate().addDays(1)))
+            || (offer.purpose == QLatin1String("preview")
+                && (offer.size > 64 * 1024 * 1024
+                    || !m_preview || m_preview->deviceId != session.deviceId
+                    || m_preview->id != offer.id
+                    || m_preview->assetId != offer.assetId
+                    || m_preview->state != QLatin1String("queued")
+                    || !m_repository->hasSelectedMedia(session.deviceId,
+                        offer.assetId)))
             || !session.transferOffer.id.isEmpty()
             || (!offer.assetId.isEmpty()
+                && offer.purpose != QLatin1String("preview")
                 && (offer.purpose != QLatin1String("photo")
                     || !m_repository->isSelectedMediaImportRequested(session.deviceId,
-                        offer.id, offer.assetId)))) {
+                        offer.id, offer.assetId)))
+            || (offer.purpose == QLatin1String("preview")
+                && offer.assetId.isEmpty())) {
             sendError(socket, frame.id, QStringLiteral("INVALID_REQUEST"),
                 QStringLiteral("Invalid file offer"));
             return;
@@ -916,8 +1086,10 @@ void NetworkServer::handleFrame(QSslSocket *socket, const protocol::Envelope &fr
                 return;
             }
         }
-        const TransferOfferResult recorded = m_repository->recordIncomingOffer(
-            {offer.id, session.deviceId, offer.fileName, offer.size, offer.sha256});
+        const TransferOfferResult recorded = offer.purpose == QLatin1String("preview")
+            ? TransferOfferResult::Accepted
+            : m_repository->recordIncomingOffer(
+                {offer.id, session.deviceId, offer.fileName, offer.size, offer.sha256});
         if (recorded != TransferOfferResult::Accepted) {
             sendError(socket, frame.id,
                 recorded == TransferOfferResult::Error
@@ -937,18 +1109,26 @@ void NetworkServer::handleFrame(QSslSocket *socket, const protocol::Envelope &fr
                 rejectTransfer(transferId);
         });
         if (!offer.assetId.isEmpty()) {
-            QString pictures = m_selectedPhotoRoot.isEmpty()
-                ? QStandardPaths::writableLocation(QStandardPaths::PicturesLocation)
-                : m_selectedPhotoRoot;
-            if (pictures.isEmpty())
-                pictures = QDir::homePath() + QStringLiteral("/Pictures");
-            const QString destination = QDir(pictures).filePath(
-                QStringLiteral("LinkDeck/%1/%2").arg(
-                    captureDate.toString(QStringLiteral("yyyy")),
-                    captureDate.toString(QStringLiteral("MM"))));
+            QString destination;
+            if (offer.purpose == QLatin1String("preview")) {
+                destination = m_previewDirectory.path();
+            } else {
+                QString pictures = m_selectedPhotoRoot.isEmpty()
+                    ? QStandardPaths::writableLocation(QStandardPaths::PicturesLocation)
+                    : m_selectedPhotoRoot;
+                if (pictures.isEmpty())
+                    pictures = QDir::homePath() + QStringLiteral("/Pictures");
+                destination = QDir(pictures).filePath(
+                    QStringLiteral("LinkDeck/%1/%2").arg(
+                        captureDate.toString(QStringLiteral("yyyy")),
+                        captureDate.toString(QStringLiteral("MM"))));
+            }
             if (approveTransfer(offer.id, destination)) {
-                m_repository->updateSelectedMediaImport(session.deviceId, offer.id,
-                    QStringLiteral("processing"));
+                if (offer.purpose == QLatin1String("preview"))
+                    m_preview->state = QStringLiteral("processing");
+                else
+                    m_repository->updateSelectedMediaImport(session.deviceId, offer.id,
+                        QStringLiteral("processing"));
                 emit selectedMediaChanged();
             }
         }
@@ -970,9 +1150,18 @@ void NetworkServer::handleFrame(QSslSocket *socket, const protocol::Envelope &fr
                 == SafeFileReceiver::Error::HashMismatch
                 ? QStringLiteral("HASH_MISMATCH") : QStringLiteral("RETRY_LATER");
             if (code == QLatin1String("HASH_MISMATCH")) {
-                m_repository->updateTransfer(session.transferOffer.id,
-                    session.receiver->confirmedBytes(), QStringLiteral("failed"), {}, code);
-                if (!session.transferOffer.assetId.isEmpty()) {
+                if (session.transferOffer.purpose == QLatin1String("preview")) {
+                    if (m_preview && m_preview->id == session.transferOffer.id) {
+                        m_preview->state = QStringLiteral("failed");
+                        m_preview->errorCode = code;
+                        emit selectedMediaChanged();
+                    }
+                } else {
+                    m_repository->updateTransfer(session.transferOffer.id,
+                        session.receiver->confirmedBytes(), QStringLiteral("failed"), {}, code);
+                }
+                if (session.transferOffer.purpose == QLatin1String("photo")
+                    && !session.transferOffer.assetId.isEmpty()) {
                     m_repository->updateSelectedMediaImport(session.deviceId,
                         session.transferOffer.id, QStringLiteral("failed"), code);
                     emit selectedMediaChanged();
@@ -990,8 +1179,19 @@ void NetworkServer::handleFrame(QSslSocket *socket, const protocol::Envelope &fr
         response.requestId = frame.id;
         response.body = {{QStringLiteral("savedName"), QFileInfo(*published).fileName()}};
         send(socket, response);
-        m_repository->updateTransfer(session.transferOffer.id,
-            session.transferOffer.size, QStringLiteral("completed"), *published);
+        if (session.transferOffer.purpose == QLatin1String("preview")) {
+            if (m_preview && m_preview->id == session.transferOffer.id) {
+                m_preview->state = QStringLiteral("completed");
+                m_preview->path = *published;
+                m_preview->errorCode.clear();
+                emit selectedMediaChanged();
+            } else {
+                QFile::remove(*published);
+            }
+        } else {
+            m_repository->updateTransfer(session.transferOffer.id,
+                session.transferOffer.size, QStringLiteral("completed"), *published);
+        }
         if (session.transferOffer.purpose == QLatin1String("photo")) {
             m_repository->recordImport({session.deviceId,
                 session.transferOffer.assetId.isEmpty() ? session.transferOffer.id

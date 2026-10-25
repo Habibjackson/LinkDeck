@@ -6,6 +6,37 @@ Item {
     id: gallery
     property string previewUrl: ""
     property string previewName: ""
+    property string previewDeviceId: ""
+    property string previewAssetId: ""
+    property string previewState: ""
+    property string previewError: ""
+
+    function syncSelectedPreview() {
+        if (gallery.previewAssetId === "")
+            return
+        if (Service.photoPreviewStatus !== "") {
+            gallery.previewState = "failed"
+            gallery.previewError = Service.photoPreviewStatus
+            return
+        }
+        for (const item of Service.selectedMedia) {
+            if (String(item.deviceId) !== gallery.previewDeviceId
+                || String(item.id) !== gallery.previewAssetId)
+                continue
+            gallery.previewState = String(item.previewState || "queued")
+            gallery.previewError = String(item.previewError || "")
+            gallery.previewUrl = String(item.previewUrl || "")
+            return
+        }
+        gallery.previewUrl = ""
+        gallery.previewState = "failed"
+        gallery.previewError = qsTr("Selection is no longer available")
+    }
+
+    Connections {
+        target: Service
+        function onSelectedMediaChanged() { gallery.syncSelectedPreview() }
+    }
 
     ColumnLayout {
         anchors.fill: parent
@@ -121,6 +152,21 @@ Item {
                             text: qsTr("Import failed. Check Transfers, then retry.")
                             color: Theme.secondaryText
                             font.pointSize: 8
+                        }
+                    }
+                    NavButton {
+                        visible: !selectedDelegate.modelData.isVideo
+                        label: qsTr("Preview original")
+                        symbol: "↗"
+                        onClicked: {
+                            gallery.previewUrl = ""
+                            gallery.previewName = String(selectedDelegate.modelData.fileName)
+                            gallery.previewDeviceId = String(selectedDelegate.modelData.deviceId)
+                            gallery.previewAssetId = String(selectedDelegate.modelData.id)
+                            gallery.previewState = "queued"
+                            gallery.previewError = ""
+                            Service.queueSelectedMediaPreview(
+                                gallery.previewDeviceId, gallery.previewAssetId)
                         }
                     }
                     NavButton {
@@ -249,6 +295,10 @@ Item {
                         label: qsTr("Preview")
                         symbol: "↗"
                         onClicked: {
+                            gallery.previewDeviceId = ""
+                            gallery.previewAssetId = ""
+                            gallery.previewState = ""
+                            gallery.previewError = ""
                             gallery.previewUrl = String(mediaDelegate.modelData.previewUrl)
                             gallery.previewName = String(mediaDelegate.modelData.fileName)
                         }
@@ -260,7 +310,7 @@ Item {
 
     Rectangle {
         anchors.fill: parent
-        visible: gallery.previewUrl !== ""
+        visible: gallery.previewName !== ""
         z: 5
         color: Theme.canvas
         border.color: Theme.outline
@@ -285,18 +335,42 @@ Item {
                 NavButton {
                     label: qsTr("Close")
                     symbol: "×"
-                    onClicked: gallery.previewUrl = ""
+                    onClicked: {
+                        gallery.previewUrl = ""
+                        gallery.previewName = ""
+                        gallery.previewDeviceId = ""
+                        gallery.previewAssetId = ""
+                        gallery.previewState = ""
+                        gallery.previewError = ""
+                    }
                 }
             }
+            Text {
+                Layout.fillWidth: true
+                visible: gallery.previewAssetId !== "" && gallery.previewUrl === ""
+                text: gallery.previewState === "failed"
+                    ? qsTr("Preview failed: %1").arg(gallery.previewError)
+                    : qsTr("Waiting for the phone to send the preview…")
+                color: Theme.secondaryText
+                wrapMode: Text.WordWrap
+            }
             Image {
+                id: previewImage
                 Layout.fillWidth: true
                 Layout.fillHeight: true
+                visible: gallery.previewUrl !== ""
                 source: gallery.previewUrl
                 sourceSize.width: 1600
                 sourceSize.height: 1200
                 asynchronous: true
                 cache: false
                 fillMode: Image.PreserveAspectFit
+            }
+            Text {
+                Layout.fillWidth: true
+                visible: previewImage.status === Image.Error
+                text: qsTr("This image could not be displayed.")
+                color: Theme.secondaryText
             }
         }
     }

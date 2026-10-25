@@ -35,24 +35,42 @@ class PairingClient {
     data class DesktopShare(val id: String, val kind: String, val text: String)
     data class DesktopFile(val id: String, val fileName: String,
         val size: Long, val sha256: String)
-    data class SelectedMediaImport(val id: String, val assetId: String)
+    data class SelectedMediaRequest(val id: String, val assetId: String)
 
-    fun selectedMediaImportRequests(socket: SSLSocket): List<SelectedMediaImport> {
-        val items = request(socket, "media.import.list", JSONObject())
+    private fun selectedMediaRequests(socket: SSLSocket,
+        operation: String): List<SelectedMediaRequest> {
+        val items = request(socket, operation, JSONObject())
             .body.getJSONArray("requests")
         require(items.length() <= 20)
         return (0 until items.length()).map { index ->
             val item = items.getJSONObject(index)
-            SelectedMediaImport(UUID.fromString(item.getString("id")).toString(),
+            SelectedMediaRequest(UUID.fromString(item.getString("id")).toString(),
                 UUID.fromString(item.getString("assetId")).toString())
         }
     }
+
+    fun selectedMediaImportRequests(socket: SSLSocket): List<SelectedMediaRequest> =
+        selectedMediaRequests(socket, "media.import.list")
+
+    fun selectedMediaPreviewRequests(socket: SSLSocket): List<SelectedMediaRequest> =
+        selectedMediaRequests(socket, "media.preview.list")
 
     fun reportSelectedMediaUnavailable(desktop: TrustedDesktop,
         requestId: String, code: String) {
         require(code == "NOT_FOUND" || code == "PERMISSION_DENIED")
         openSession(desktop).use { socket ->
             request(socket, "media.import.fail", JSONObject()
+                .put("id", UUID.fromString(requestId).toString())
+                .put("code", code))
+        }
+    }
+
+    fun reportSelectedMediaPreviewUnavailable(desktop: TrustedDesktop,
+        requestId: String, code: String) {
+        require(code == "NOT_FOUND" || code == "PERMISSION_DENIED"
+            || code == "SIZE_LIMIT")
+        openSession(desktop).use { socket ->
+            request(socket, "media.preview.fail", JSONObject()
                 .put("id", UUID.fromString(requestId).toString())
                 .put("code", code))
         }
@@ -336,8 +354,10 @@ class PairingClient {
         val assetId: String = "",
     )
 
+    class PreviewTooLargeException : Exception("Preview exceeds 64 MiB")
+
     fun prepareDocument(context: Context, uri: Uri, purpose: String = "file"): PreparedDocument {
-        require(purpose == "file" || purpose == "photo")
+        require(purpose == "file" || purpose == "photo" || purpose == "preview")
         val resolver = context.contentResolver
         var fileName = "shared-file"
         resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
@@ -358,6 +378,8 @@ class PairingClient {
                 if (count < 0) break
                 if (count == 0) continue
                 size += count
+                if (purpose == "preview" && size > 64L * 1024 * 1024)
+                    throw PreviewTooLargeException()
                 require(size <= 100_000_000_000L) { "File exceeds the transfer limit" }
                 digest.update(buffer, 0, count)
             }

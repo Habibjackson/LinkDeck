@@ -380,6 +380,8 @@ QVariantList Service::SelectedMediaPage(int offset, int limit) const
     for (const Device &device : m_repository->devices())
         names.insert(device.id, device.name);
     for (const SelectedMedia &media : m_repository->selectedMedia(offset, limit)) {
+        const QVariantMap preview = m_network->selectedMediaPreview(
+            media.deviceId, media.assetId);
         result.append(QVariantMap{
             {QStringLiteral("id"), media.assetId},
             {QStringLiteral("deviceId"), media.deviceId},
@@ -390,6 +392,9 @@ QVariantList Service::SelectedMediaPage(int offset, int limit) const
             {QStringLiteral("captureDate"), media.captureDate},
             {QStringLiteral("importState"), m_repository->selectedMediaImportState(
                 media.deviceId, media.assetId)},
+            {QStringLiteral("previewState"), preview.value(QStringLiteral("state")).toString()},
+            {QStringLiteral("previewError"), preview.value(QStringLiteral("errorCode")).toString()},
+            {QStringLiteral("previewUrl"), preview.value(QStringLiteral("url")).toString()},
             {QStringLiteral("isVideo"), media.mime.startsWith(QLatin1String("video/"))},
             {QStringLiteral("thumbnailUrl"), media.thumbnailJpeg.isEmpty() ? QString()
                 : QStringLiteral("data:image/jpeg;base64,")
@@ -411,6 +416,12 @@ QString Service::QueueSelectedMediaImport(const QString &deviceId,
     if (!requestId.isEmpty())
         emit SelectedMediaChanged();
     return requestId;
+}
+
+QString Service::QueueSelectedMediaPreview(const QString &deviceId,
+    const QString &assetId)
+{
+    return m_network->queueSelectedMediaPreview(deviceId, assetId);
 }
 
 QString Service::QueueFile(const QString &deviceId, const QString &path,
@@ -476,6 +487,7 @@ bool Service::RevokeDevice(const QString &id)
 {
     if (!m_repository->revokeDevice(id))
         return false;
+    m_network->clearSelectedMedia(id);
     m_network->disconnectDevice(id);
     emit DevicesChanged();
     emit OutgoingFilesChanged();

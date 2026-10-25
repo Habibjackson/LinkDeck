@@ -910,6 +910,25 @@ QList<SelectedMedia> DeviceRepository::selectedMedia(int offset, int limit) cons
     return result;
 }
 
+std::optional<SelectedMedia> DeviceRepository::selectedMediaById(
+    const QString &deviceId, const QString &assetId) const
+{
+    if (!m_database.isOpen() || deviceId.isEmpty() || assetId.isEmpty())
+        return std::nullopt;
+    QSqlQuery query(m_database);
+    query.prepare(QStringLiteral("SELECT device_id, asset_id, file_name, mime, size, "
+        "COALESCE(capture_date, ''), thumbnail_jpeg, updated_at "
+        "FROM selected_media WHERE device_id = ? AND asset_id = ?"));
+    query.addBindValue(deviceId);
+    query.addBindValue(assetId);
+    if (!query.exec() || !query.next())
+        return std::nullopt;
+    return SelectedMedia{query.value(0).toString(), query.value(1).toString(),
+        query.value(2).toString(), query.value(3).toString(),
+        query.value(4).toLongLong(), query.value(5).toString(),
+        query.value(6).toByteArray(), query.value(7).toString()};
+}
+
 int DeviceRepository::selectedMediaCount(const QString &deviceId) const
 {
     if (!m_database.isOpen() || deviceId.isEmpty())

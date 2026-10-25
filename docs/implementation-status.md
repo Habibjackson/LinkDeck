@@ -25,7 +25,18 @@ Android 16 phone and Ubuntu 26.04 GNOME host have completed these paths:
   screen now separates browsing results from immediate imports and removes
   stale browsing messages when a new selection starts or access is cleared.
   Selection of the exact 79-byte fixture for desktop-requested import is still
-  awaiting a live phone test.
+  awaiting a live phone test. That fixture's hash is already in the import
+  index, so a separate 139-byte PNG fixture was placed on the phone for the
+  next requested-original test. The latest phone reply reported that this new
+  image was available for browsing, but both the saved phone selection count
+  and desktop catalog were still zero when checked, so no successful live
+  requested-original result is claimed.
+- The desktop can now request a selected image's original into a private,
+  expiring preview cache without adding it to imports or transfer history.
+  A TLS loopback test covers request binding, streaming, verification,
+  temporary-file cleanup, and rejection of a mismatched asset. The updated
+  Android client compiles and its JVM tests pass; physical preview validation
+  is pending a catalog selection that is visible on both devices.
 - Desktop-to-Android file delivery through a device-scoped queue, private
   resumable download, SHA-256 verification, pending MediaStore publication,
   read-back verification, and acknowledgement. One generated file was saved

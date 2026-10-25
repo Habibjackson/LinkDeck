@@ -36,6 +36,8 @@ class ServiceClient final : public QObject {
         NOTIFY selectedMediaChanged)
     Q_PROPERTY(QString photoImportStatus READ photoImportStatus
         NOTIFY selectedMediaChanged)
+    Q_PROPERTY(QString photoPreviewStatus READ photoPreviewStatus
+        NOTIFY selectedMediaChanged)
     Q_PROPERTY(QVariantList outgoingFiles READ outgoingFiles NOTIFY outgoingFilesChanged)
     Q_PROPERTY(QString fileStatus READ fileStatus NOTIFY outgoingFilesChanged)
     Q_PROPERTY(bool startupAvailable READ startupAvailable NOTIFY startupChanged)
@@ -65,6 +67,7 @@ public:
     QVariantList selectedMedia() const;
     bool selectedMediaHasMore() const;
     QString photoImportStatus() const;
+    QString photoPreviewStatus() const;
     QVariantList outgoingFiles() const;
     QString fileStatus() const;
     bool startupAvailable() const;
@@ -90,6 +93,8 @@ public:
     Q_INVOKABLE void refreshSelectedMedia();
     Q_INVOKABLE void clearSelectedMedia();
     Q_INVOKABLE void queueSelectedMediaImport(const QString &deviceId,
+        const QString &assetId);
+    Q_INVOKABLE void queueSelectedMediaPreview(const QString &deviceId,
         const QString &assetId);
     Q_INVOKABLE void loadMoreSelectedMedia();
     Q_INVOKABLE void chooseTransferInbox();
@@ -155,6 +160,7 @@ private:
     bool m_selectedMediaLoading = false;
     bool m_selectedMediaRefreshPending = false;
     QString m_photoImportStatus;
+    QString m_photoPreviewStatus;
     QVariantList m_outgoingFiles;
     QString m_fileStatus;
     bool m_startupAvailable = false;

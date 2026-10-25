@@ -72,6 +72,7 @@ QString ServiceClient::inboxStatus() const { return m_inboxStatus; }
 QVariantList ServiceClient::photos() const { return m_photos; }
 QVariantList ServiceClient::selectedMedia() const { return m_selectedMedia; }
 bool ServiceClient::selectedMediaHasMore() const { return m_selectedMediaHasMore; }
+QString ServiceClient::photoPreviewStatus() const { return m_photoPreviewStatus; }
 QString ServiceClient::photoImportStatus() const { return m_photoImportStatus; }
 QVariantList ServiceClient::outgoingFiles() const { return m_outgoingFiles; }
 QString ServiceClient::fileStatus() const { return m_fileStatus; }
@@ -181,6 +182,7 @@ void ServiceClient::setOffline()
     m_selectedMediaLoading = false;
     m_selectedMediaRefreshPending = false;
     m_photoImportStatus.clear();
+    m_photoPreviewStatus.clear();
     m_outgoingFiles.clear();
     m_fileStatus.clear();
     emit stateChanged();
@@ -386,6 +388,29 @@ void ServiceClient::queueSelectedMediaImport(const QString &deviceId,
             m_photoImportStatus = reply.isError() || reply.value().isEmpty()
                 ? QStringLiteral("Could not request this original")
                 : QStringLiteral("Waiting for the phone to send this original");
+            emit selectedMediaChanged();
+            refreshSelectedMedia();
+        });
+}
+
+void ServiceClient::queueSelectedMediaPreview(const QString &deviceId,
+    const QString &assetId)
+{
+    if (!m_available || deviceId.isEmpty() || assetId.isEmpty())
+        return;
+    m_photoPreviewStatus.clear();
+    emit selectedMediaChanged();
+    QDBusInterface service(QString::fromLatin1(ServiceName), QString::fromLatin1(ObjectPath),
+        QString::fromLatin1(ServiceName), QDBusConnection::sessionBus());
+    auto *watcher = new QDBusPendingCallWatcher(service.asyncCall(
+        QStringLiteral("QueueSelectedMediaPreview"), deviceId, assetId), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this,
+        [this, watcher]() {
+            QDBusPendingReply<QString> reply = *watcher;
+            watcher->deleteLater();
+            m_photoPreviewStatus = reply.isError() || reply.value().isEmpty()
+                ? QStringLiteral("Could not request preview (only images up to 64 MiB are supported)")
+                : QString();
             emit selectedMediaChanged();
             refreshSelectedMedia();
         });

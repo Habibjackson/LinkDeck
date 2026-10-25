@@ -11,7 +11,10 @@ The Android photo picker can send user-selected images and videos into dated
 desktop import folders. A separate document picker retains access to explicitly
 selected phone media and shows bounded previews on the desktop; the user can
 request an original from that catalog. The Photos page shows locally imported
-media. The desktop can also queue a selected file for a phone to download and
+media. A selected image can also be viewed on demand from a temporary,
+size-limited original that expires without entering the import library; this
+new path has a loopback test and still needs a physical phone test. The desktop
+can also queue a selected file for a phone to download and
 save in `Downloads/LinkDeck`. Android can instead use a user-selected folder
 through the system document picker. This path verifies the saved bytes and
 renames a temporary document before reporting success.
@@ -30,8 +33,7 @@ desktop address when multicast discovery is blocked.
 Desktop-to-phone text waits in a per-device queue until the phone app fetches
 it and the user taps Copy. Phone-to-desktop text arrives immediately.
 The phone can discard incomplete private downloads without touching verified
-files awaiting acknowledgement. Persistent mobile transfer jobs, remote
-full-resolution previews, notification actions,
+files awaiting acknowledgement. Persistent mobile transfer jobs, notification actions,
 messaging, and calls are not implemented. The UI hides unsupported controls.
 Cellular call support
 remains gated on a real HFP audio/control test; a connected phone without a
