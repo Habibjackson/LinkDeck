@@ -394,6 +394,16 @@ QString NetworkServer::queueSelectedMediaPreview(const QString &deviceId,
     if (!media || !media->mime.startsWith(QLatin1String("image/"))
         || media->size > 64 * 1024 * 1024 || !m_previewDirectory.isValid())
         return {};
+    bool connected = false;
+    bool capable = false;
+    for (const Session &session : m_sessions) {
+        if (session.deviceId != deviceId || !session.helloReceived)
+            continue;
+        connected = true;
+        capable |= session.capabilities.contains(QStringLiteral("media.preview"));
+    }
+    if (connected && !capable)
+        return {};
     if (m_preview && (m_preview->state == QLatin1String("queued")
             || m_preview->state == QLatin1String("processing")))
         return m_preview->deviceId == deviceId && m_preview->assetId == assetId
@@ -840,7 +850,8 @@ void NetworkServer::handleFrame(QSslSocket *socket, const protocol::Envelope &fr
     if (session.helloReceived && frame.kind == QLatin1String("request")
         && frame.operation == QLatin1String("media.preview.list")) {
         if (!session.capabilities.contains(QStringLiteral("media.selected"))
-            || !session.capabilities.contains(QStringLiteral("transfer.send"))) {
+            || !session.capabilities.contains(QStringLiteral("transfer.send"))
+            || !session.capabilities.contains(QStringLiteral("media.preview"))) {
             sendError(socket, frame.id, QStringLiteral("CAPABILITY_UNAVAILABLE"),
                 QStringLiteral("Selected media preview is unavailable"));
             return;
@@ -861,7 +872,8 @@ void NetworkServer::handleFrame(QSslSocket *socket, const protocol::Envelope &fr
     }
     if (session.helloReceived && frame.kind == QLatin1String("request")
         && frame.operation == QLatin1String("media.preview.fail")) {
-        if (!session.capabilities.contains(QStringLiteral("media.selected"))) {
+        if (!session.capabilities.contains(QStringLiteral("media.selected"))
+            || !session.capabilities.contains(QStringLiteral("media.preview"))) {
             sendError(socket, frame.id, QStringLiteral("CAPABILITY_UNAVAILABLE"),
                 QStringLiteral("Selected media preview is unavailable"));
             return;
@@ -1044,7 +1056,8 @@ void NetworkServer::handleFrame(QSslSocket *socket, const protocol::Envelope &fr
                 && (!captureDate.isValid() || captureDate.year() < 2000
                     || captureDate > QDate::currentDate().addDays(1)))
             || (offer.purpose == QLatin1String("preview")
-                && (offer.size > 64 * 1024 * 1024
+                && (!session.capabilities.contains(QStringLiteral("media.preview"))
+                    || offer.size > 64 * 1024 * 1024
                     || !m_preview || m_preview->deviceId != session.deviceId
                     || m_preview->id != offer.id
                     || m_preview->assetId != offer.assetId

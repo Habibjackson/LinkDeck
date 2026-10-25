@@ -392,6 +392,19 @@ void NetworkPairingTest::acceptsOnlyBoundedSelectedMediaMetadata()
     QCOMPARE(received.front().kind, QStringLiteral("response"));
     QCOMPARE(repository.selectedMediaCount(deviceId), 1);
     QCOMPARE(repository.selectedMedia(0, 1).first().thumbnailJpeg, jpeg);
+    QVERIFY(server.queueSelectedMediaPreview(deviceId, assetId).isEmpty());
+
+    protocol::Envelope unsupportedPreview;
+    unsupportedPreview.kind = QStringLiteral("request");
+    unsupportedPreview.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    unsupportedPreview.operation = QStringLiteral("media.preview.list");
+    client.write(protocol::encodeFrame(unsupportedPreview));
+    QTRY_VERIFY_WITH_TIMEOUT(client.bytesAvailable() > 0, 3000);
+    received.clear();
+    QVERIFY(decoder.feed(client.readAll(), &received, &error));
+    QCOMPARE(received.front().kind, QStringLiteral("error"));
+    QCOMPARE(received.front().body.value(QStringLiteral("code")).toString(),
+        QStringLiteral("CAPABILITY_UNAVAILABLE"));
 
     record.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
     record.body.insert(QStringLiteral("fileName"), QStringLiteral("../escape.jpg"));
@@ -614,7 +627,7 @@ void NetworkPairingTest::previewsOnlyRequestedSelectedImageWithoutImport()
     hello.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
     hello.body = {{QStringLiteral("deviceId"), deviceId},
         {QStringLiteral("capabilities"), QJsonArray{QStringLiteral("media.selected"),
-            QStringLiteral("transfer.send")}}};
+            QStringLiteral("transfer.send"), QStringLiteral("media.preview")}}};
     client.write(protocol::encodeFrame(hello));
     QTRY_VERIFY_WITH_TIMEOUT(client.bytesAvailable() > 0, 3000);
     QVERIFY(decoder.feed(client.readAll(), &received, &error));

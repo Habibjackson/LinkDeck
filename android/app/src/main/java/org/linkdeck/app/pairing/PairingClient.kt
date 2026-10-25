@@ -568,7 +568,7 @@ class PairingClient {
                 .put("capabilities", JSONArray().put("share.text")
                     .put("notifications.forward").put("transfer.send")
                     .put("share.receive").put("transfer.receive")
-                    .put("media.selected")),
+                    .put("media.selected").put("media.preview")),
         ))
         val reply = read(socket)
         require(reply.kind == "hello" && reply.body.getString("deviceId") == deviceId) {
