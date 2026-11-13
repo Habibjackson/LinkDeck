@@ -6,17 +6,46 @@ import QtQuick.Templates as T
 Rectangle {
     id: dialog
     signal closed()
-    color: "#b0101c23"
+    property Item backdropSource: null
+    color: Theme.scrim
     Accessible.role: Accessible.Dialog
     Accessible.name: qsTr("Pair a phone")
 
-    Rectangle {
+    onVisibleChanged: {
+        if (visible && !Theme.reducedMotion) {
+            openAnimation.restart()
+        } else {
+            openAnimation.stop()
+            pairingPanel.opacity = 1
+            pairingPanel.scale = 1
+        }
+    }
+    ParallelAnimation {
+        id: openAnimation
+        NumberAnimation { target: pairingPanel; property: "opacity"; from: 0; to: 1; duration: Theme.motionNormal }
+        NumberAnimation {
+            target: pairingPanel
+            property: "scale"
+            from: 0.96
+            to: 1
+            duration: Theme.motionSlow
+            easing.type: Easing.OutCubic
+        }
+    }
+
+    Item {
+        id: pairingPanel
         width: Math.min(540, parent.width - 40)
         height: Math.min(610, parent.height - 40)
         anchors.centerIn: parent
-        radius: Theme.radius
-        color: Theme.surfaceRaised
-        border.color: Theme.outline
+        GlassSurface {
+            anchors.fill: parent
+            backdrop: dialog.backdropSource
+            sampleRect: Qt.rect((dialog.width - pairingPanel.width) / 2,
+                (dialog.height - pairingPanel.height) / 2,
+                pairingPanel.width, pairingPanel.height)
+            elevated: true
+        }
 
         Flickable {
             id: scroller

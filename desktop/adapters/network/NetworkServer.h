@@ -6,6 +6,8 @@
 #include "SafeFileReceiver.h"
 
 #include <QDateTime>
+#include <QElapsedTimer>
+#include <QTimer>
 #include <QFile>
 #include <QHash>
 #include <QObject>
@@ -31,6 +33,9 @@ public:
     bool isListening() const;
     quint16 port() const;
     bool isConnected(const QString &deviceId) const;
+    QVariantMap phoneState(const QString &deviceId) const;
+    QString queueNotificationAction(const QString &deviceId, const QString &sourceKey, const QString &actionId, const QString &text);
+    QString queuePhoneControl(const QString &deviceId, const QString &action, const QString &value);
     QString beginPairing(const QString &endpointHost = {});
     QVariantMap pendingPairing() const;
     bool approvePairing(const QString &requestId);
@@ -53,10 +58,12 @@ signals:
     void sharedItemsChanged();
     void outgoingSharesChanged();
     void notificationsChanged();
-    void notificationArrived(const QString &app);
+    void notificationArrived(const QString &app, const QString &title,
+        const QString &body, const QByteArray &appIconPng);
     void transfersChanged();
     void importsChanged();
     void selectedMediaChanged();
+    void phonePeopleChanged();
     void outgoingFilesChanged();
 
 private:
@@ -69,16 +76,28 @@ private:
         QString errorCode;
     };
 
+    struct PhoneCommand {
+        QString id;
+        QString action;
+        QString value;
+        qint64 createdAt = 0;
+        bool delivered = false;
+    };
     struct Session {
         protocol::FrameDecoder decoder;
         QString fingerprint;
         QString deviceId;
         bool authenticated = false;
         bool helloReceived = false;
+        qint64 lastActivity = 0;
+        qint64 lastPhoneStatus = -1;
         QSet<QString> capabilities;
         bool snapshotOpen = false;
         QString snapshotId;
         QSet<QString> snapshotKeys;
+        QString mediaSnapshotId;
+        int mediaUpdates = 0;
+        QString contactsSnapshotId;
         FileOffer transferOffer;
         QString transferRequestId;
         bool transferAwaitingApproval = false;
@@ -106,6 +125,10 @@ private:
     QString m_selectedPhotoRoot;
     QSslServer m_server;
     QHash<QSslSocket *, Session> m_sessions;
+    QElapsedTimer m_clock;
+    QTimer m_presenceTimer;
+    QHash<QString, PhoneCommand> m_phoneCommands;
+    QHash<QString, QString> m_phoneControlErrors;
     QHash<QString, QSslSocket *> m_pendingTransfers;
     QSet<QString> m_photoHashesInProgress;
     QString m_certificateSha256;

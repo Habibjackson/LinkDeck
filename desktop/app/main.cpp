@@ -16,13 +16,13 @@ int main(int argc, char *argv[])
     QCoreApplication::setOrganizationName(QStringLiteral("LinkDeck"));
     QCoreApplication::setApplicationName(QStringLiteral("LinkDeck"));
 
-    linkdeck::ServiceClient client;
     QQmlApplicationEngine engine;
     engine.loadFromModule("LinkDeck", "Main");
     if (engine.rootObjects().isEmpty())
         return 1;
+    auto *client = engine.singletonInstance<linkdeck::ServiceClient *>("LinkDeck", "Service");
     auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
-    if (!window)
+    if (!window || !client)
         return 2;
     window->setProperty("trayAvailable", QSystemTrayIcon::isSystemTrayAvailable());
 
@@ -35,7 +35,7 @@ int main(int argc, char *argv[])
         window->raise();
         window->requestActivate();
     });
-    QObject::connect(quitAction, &QAction::triggered, &client, &linkdeck::ServiceClient::quitAll);
+    QObject::connect(quitAction, &QAction::triggered, client, &linkdeck::ServiceClient::quitAll);
     QObject::connect(&tray, &QSystemTrayIcon::activated, window,
         [window](QSystemTrayIcon::ActivationReason reason) {
             if (reason == QSystemTrayIcon::Trigger || reason == QSystemTrayIcon::DoubleClick) {

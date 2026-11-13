@@ -2,6 +2,8 @@
 
 #include <QCryptographicHash>
 #include <QFile>
+#include <QSqlDatabase>
+#include <QSqlQuery>
 #include <QTemporaryDir>
 #include <QTest>
 #include <algorithm>
@@ -13,6 +15,9 @@ class RepositoryTest : public QObject {
 
 private slots:
     void addsAndRevokesDevice();
+    void phoneStatePersistsWithoutClaimingPresence();
+    void notificationIconsPersistAndMigrate();
+    void notificationDismissalSurvivesSnapshots();
     void rejectsDuplicateIdentity();
     void notificationSnapshotsAndRemovalAreIdempotent();
     void transferReceiptsBlockCompletedReplay();
@@ -20,9 +25,65 @@ private slots:
     void importedMediaDeduplicatesExistingBytes();
     void selectedMediaIsPagedAndRevokedWithDevice();
     void selectedMediaImportRequestsStayDeviceScoped();
+    void mediaSnapshotKeepsCurrentAssetsAndPrunesMissingOnCompletion();
+    void migratesLegacyMediaCatalogForSnapshots();
+    void contactsAndRecentCallsAreScopedAndReplaceable();
+    void dialerFindsFormattedNumbersBeyondTheFirstPage();
     void outgoingFilesAreDeviceScoped();
     void transferInboxSettingPersistsAndResets();
 };
+
+void RepositoryTest::phoneStatePersistsWithoutClaimingPresence()
+{
+    QTemporaryDir directory;
+    const QString path = directory.filePath(QStringLiteral("phone.sqlite"));
+    const QVariantMap state{{QStringLiteral("battery"), 62}, {QStringLiteral("sound"), QStringLiteral("vibrate")}};
+    {
+        DeviceRepository repository(path);
+        QVERIFY(repository.addDevice({QStringLiteral("phone"), QStringLiteral("Phone"), QStringLiteral("android"), QStringLiteral("pin"), {}}));
+        QVERIFY(repository.savePhoneStatus(QStringLiteral("phone"), state));
+        QVERIFY(repository.updateLastSeen(QStringLiteral("phone")));
+        QVERIFY(!repository.savePhoneStatus(QStringLiteral("unknown"), state));
+    }
+    DeviceRepository repository(path);
+    QCOMPARE(repository.phoneStatus(QStringLiteral("phone")), state);
+    QVERIFY(!repository.devices().first().lastSeen.isEmpty());
+    QVERIFY(repository.revokeDevice(QStringLiteral("phone")));
+    QVERIFY(repository.phoneStatus(QStringLiteral("phone")).isEmpty());
+}
+
+void RepositoryTest::notificationIconsPersistAndMigrate()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString path = directory.filePath(QStringLiteral("legacy.sqlite"));
+    {
+        auto db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), QStringLiteral("legacy-notifications"));
+        db.setDatabaseName(path);
+        QVERIFY(db.open());
+        QSqlQuery query(db);
+        QVERIFY(query.exec(QStringLiteral("CREATE TABLE notifications (device_id TEXT, source_key TEXT, "
+            "app TEXT, title TEXT, body TEXT, posted_at TEXT, removed_at TEXT, PRIMARY KEY(device_id, source_key))")));
+    }
+    QSqlDatabase::removeDatabase(QStringLiteral("legacy-notifications"));
+    PhoneNotification alert{QStringLiteral("phone"), QStringLiteral("key"), QStringLiteral("org.test.app"),
+        QStringLiteral("App"), QStringLiteral("Title"), QStringLiteral("Body"),
+        QStringLiteral("2026-11-01T00:00:00Z"), {}, QByteArray("bounded-icon")};
+    {
+        DeviceRepository repository(path);
+        QVERIFY(repository.isOpen());
+        QVERIFY(repository.addDevice({QStringLiteral("phone"), QStringLiteral("Phone"),
+            QStringLiteral("android"), QStringLiteral("pin"), {}}));
+        QCOMPARE(repository.upsertNotification(alert), NotificationWriteResult::Changed);
+        QCOMPARE(repository.upsertNotification(alert), NotificationWriteResult::Unchanged);
+    }
+    DeviceRepository repository(path);
+    QVERIFY(repository.isOpen());
+    QCOMPARE(repository.notifications().first().appIconPng, alert.appIconPng);
+    alert.appIconPng = QByteArray(16385, 'x');
+    QCOMPARE(repository.upsertNotification(alert), NotificationWriteResult::Error);
+    QCOMPARE(repository.notifications().first().appIconPng, QByteArray("bounded-icon"));
+}
 
 void RepositoryTest::addsAndRevokesDevice()
 {
@@ -36,6 +97,41 @@ void RepositoryTest::addsAndRevokesDevice()
     QVERIFY(!repository.revokeDevice(QStringLiteral("d1")));
     QVERIFY(repository.addDevice({QStringLiteral("d2"), QStringLiteral("Phone"),
         QStringLiteral("android"), QStringLiteral("fingerprint1"), {}}));
+}
+
+void RepositoryTest::notificationDismissalSurvivesSnapshots()
+{
+    QTemporaryDir directory;
+    const QString path = directory.filePath(QStringLiteral("notifications.sqlite"));
+    PhoneNotification alert{QStringLiteral("phone"), QStringLiteral("same-key"), QStringLiteral("org.test.app"),
+        QStringLiteral("App"), QStringLiteral("Title"), QStringLiteral("Body"),
+        QStringLiteral("2026-11-01T01:00:00Z"), {}};
+    {
+        DeviceRepository repository(path);
+        QVERIFY(repository.isOpen());
+        QVERIFY(repository.addDevice({QStringLiteral("phone"), QStringLiteral("Phone"),
+            QStringLiteral("android"), QStringLiteral("pin"), {}}));
+        QVERIFY(repository.addDevice({QStringLiteral("other"), QStringLiteral("Other phone"),
+            QStringLiteral("android"), QStringLiteral("other-pin"), {}}));
+        QCOMPARE(repository.upsertNotification(alert), NotificationWriteResult::Changed);
+        auto other = alert; other.deviceId = QStringLiteral("other");
+        QCOMPARE(repository.upsertNotification(other), NotificationWriteResult::Changed);
+        QVERIFY(!repository.dismissNotification(QStringLiteral("missing"), alert.sourceKey));
+        QVERIFY(repository.dismissNotification(alert.deviceId, alert.sourceKey));
+        QCOMPARE(repository.notifications().size(), 1);
+        QCOMPARE(repository.notifications().first().deviceId, QStringLiteral("other"));
+    }
+    DeviceRepository repository(path);
+    QCOMPARE(repository.upsertNotification(alert), NotificationWriteResult::Unchanged);
+    alert.body = QStringLiteral("Updated details");
+    QCOMPARE(repository.upsertNotification(alert), NotificationWriteResult::Unchanged);
+    QVERIFY(repository.removeNotificationsExcept(alert.deviceId, {}));
+    QCOMPARE(repository.upsertNotification(alert), NotificationWriteResult::Unchanged);
+    QCOMPARE(repository.notifications().size(), 1);
+    alert.postedAt = QStringLiteral("2026-11-01T02:00:00Z");
+    QCOMPARE(repository.upsertNotification(alert), NotificationWriteResult::Changed);
+    QCOMPARE(repository.notifications().size(), 2);
+    QCOMPARE(repository.notifications().first().body, alert.body);
 }
 
 void RepositoryTest::rejectsDuplicateIdentity()
@@ -230,6 +326,142 @@ void RepositoryTest::selectedMediaImportRequestsStayDeviceScoped()
     QVERIFY(repository.selectedMediaImportRequests(QStringLiteral("a")).isEmpty());
     QVERIFY(repository.clearSelectedMedia(QStringLiteral("a")));
     QVERIFY(repository.selectedMediaImportState(QStringLiteral("a"), media.assetId).isEmpty());
+}
+
+void RepositoryTest::mediaSnapshotKeepsCurrentAssetsAndPrunesMissingOnCompletion()
+{
+    DeviceRepository repository(QStringLiteral(":memory:"));
+    QVERIFY(repository.isOpen());
+    QVERIFY(repository.addDevice({QStringLiteral("a"), QStringLiteral("Phone A"),
+        QStringLiteral("android"), QStringLiteral("pin-a"), {}}));
+    QVERIFY(repository.addDevice({QStringLiteral("b"), QStringLiteral("Phone B"),
+        QStringLiteral("android"), QStringLiteral("pin-b"), {}}));
+    SelectedMedia media{QStringLiteral("a"), QStringLiteral("one"),
+        QStringLiteral("one.jpg"), QStringLiteral("image/jpeg"), 10, {}, {}, {}};
+    QVERIFY(repository.upsertSelectedMedia(media, QStringLiteral("first")));
+    media.assetId = QStringLiteral("two");
+    QVERIFY(repository.upsertSelectedMedia(media, QStringLiteral("first")));
+    QVERIFY(repository.finishSelectedMediaSnapshot(QStringLiteral("a"),
+        QStringLiteral("first")));
+    QVERIFY(repository.upsertSelectedMedia(media, QStringLiteral("second")));
+    QVERIFY(repository.hasSelectedMedia(QStringLiteral("a"), QStringLiteral("one")));
+    QVERIFY(repository.finishSelectedMediaSnapshot(QStringLiteral("a"),
+        QStringLiteral("second")));
+    QVERIFY(!repository.hasSelectedMedia(QStringLiteral("a"), QStringLiteral("one")));
+    QVERIFY(repository.hasSelectedMedia(QStringLiteral("a"), QStringLiteral("two")));
+}
+
+void RepositoryTest::migratesLegacyMediaCatalogForSnapshots()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString path = directory.filePath(QStringLiteral("legacy.sqlite"));
+    const QString connection = QStringLiteral("legacy-media-test");
+    {
+        QSqlDatabase database = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"),
+            connection);
+        database.setDatabaseName(path);
+        QVERIFY(database.open());
+        QSqlQuery query(database);
+        QVERIFY(query.exec(QStringLiteral("CREATE TABLE selected_media ("
+            "device_id TEXT NOT NULL, asset_id TEXT NOT NULL, "
+            "file_name TEXT NOT NULL, mime TEXT NOT NULL, size INTEGER NOT NULL, "
+            "capture_date TEXT, thumbnail_jpeg BLOB NOT NULL, "
+            "updated_at TEXT NOT NULL, PRIMARY KEY(device_id, asset_id))")));
+        database.close();
+    }
+    QSqlDatabase::removeDatabase(connection);
+    DeviceRepository repository(path);
+    QVERIFY2(repository.isOpen(), qPrintable(repository.error()));
+    QVERIFY(repository.addDevice({QStringLiteral("a"), QStringLiteral("Phone"),
+        QStringLiteral("android"), QStringLiteral("pin"), {}}));
+    QVERIFY(repository.upsertSelectedMedia({QStringLiteral("a"), QStringLiteral("1"),
+        QStringLiteral("one.jpg"), QStringLiteral("image/jpeg"), 1, {}, {}, {}},
+        QStringLiteral("snapshot")));
+    QVERIFY(repository.finishSelectedMediaSnapshot(QStringLiteral("a"),
+        QStringLiteral("snapshot")));
+    QCOMPARE(repository.selectedMediaCount(QStringLiteral("a")), 1);
+}
+
+void RepositoryTest::dialerFindsFormattedNumbersBeyondTheFirstPage()
+{
+    DeviceRepository repository(QStringLiteral(":memory:"));
+    QVERIFY(repository.addDevice({QStringLiteral("a"), QStringLiteral("Phone"), QStringLiteral("android"), QStringLiteral("pin"), {}}));
+    QList<PhoneContact> contacts;
+    for (int i = 0; i < 120; ++i)
+        contacts.append({QStringLiteral("a"), QString::number(i), QStringLiteral("A %1").arg(i), {QStringLiteral("999%1").arg(i)}, {}});
+    contacts.append({QStringLiteral("a"), QStringLiteral("500"), QStringLiteral("Zoe"),
+        {QStringLiteral("+91 (98765) 43210"), QStringLiteral("919876543210"), QStringLiteral("123-987")}, QByteArray("photo")});
+    QVERIFY(repository.upsertPhoneContacts(QStringLiteral("a"), QStringLiteral("s1"), contacts));
+    const auto partial = repository.dialerContacts(QStringLiteral("98765"));
+    QCOMPARE(partial.size(), 1);
+    QCOMPARE(partial.first().toMap().value(QStringLiteral("name")).toString(), QStringLiteral("Zoe"));
+    QVERIFY(!partial.first().toMap().value(QStringLiteral("exactMatch")).toBool());
+    const auto exact = repository.dialerContacts(QStringLiteral("+91 9876543210"));
+    QCOMPARE(exact.size(), 1);
+    QVERIFY(exact.first().toMap().value(QStringLiteral("exactMatch")).toBool());
+    QCOMPARE(exact.first().toMap().value(QStringLiteral("photoUrl")).toString(), QStringLiteral("data:image/png;base64,cGhvdG8="));
+    QVERIFY(repository.dialerContacts(QStringLiteral("*123#")).isEmpty());
+    QVERIFY(repository.dialerContacts(QStringLiteral("9")).isEmpty());
+    QVERIFY(repository.dialerContacts(QStringLiteral("999")).size() <= 5);
+    QVERIFY(repository.upsertPhoneContacts(QStringLiteral("a"), QStringLiteral("s1"), {
+        {QStringLiteral("a"), QStringLiteral("501"), QStringLiteral("Shared number"), {QStringLiteral("+919876543210")}, {}}}));
+    QCOMPARE(repository.dialerContacts(QStringLiteral("919876543210")).size(), 2);
+    QVERIFY(repository.clearPhoneContacts(QStringLiteral("a")));
+    QVERIFY(repository.dialerContacts(QStringLiteral("98765")).isEmpty());
+}
+
+void RepositoryTest::contactsAndRecentCallsAreScopedAndReplaceable()
+{
+    DeviceRepository repository(QStringLiteral(":memory:"));
+    QVERIFY(repository.isOpen());
+    QVERIFY(repository.addDevice({QStringLiteral("a"), QStringLiteral("Phone A"),
+        QStringLiteral("android"), QStringLiteral("pin-a"), {}}));
+    QVERIFY(repository.addDevice({QStringLiteral("b"), QStringLiteral("Phone B"),
+        QStringLiteral("android"), QStringLiteral("pin-b"), {}}));
+    QVERIFY(repository.upsertPhoneContacts(QStringLiteral("a"), QStringLiteral("s1"), {
+        {QStringLiteral("a"), QStringLiteral("1"), QStringLiteral("Alice"),
+            {QStringLiteral("1 (2)-3")}, QByteArray("test-photo")},
+        {QStringLiteral("a"), QStringLiteral("2"), QStringLiteral("Bob"), {}},
+    }));
+    QVERIFY(repository.finishPhoneContactsSnapshot(QStringLiteral("a"),
+        QStringLiteral("s1")));
+    QCOMPARE(repository.phoneContacts(0, 1).size(), 1);
+    QCOMPARE(repository.phoneContacts(1, 1).size(), 1);
+    QCOMPARE(repository.phoneContacts(0, 100, QStringLiteral("Alice")).first().name,
+        QStringLiteral("Alice"));
+    QCOMPARE(repository.phoneContactForNumber(QStringLiteral("123")).name, QStringLiteral("Alice"));
+    QCOMPARE(repository.phoneContactForNumber(QStringLiteral("123")).photoPng, QByteArray("test-photo"));
+    QCOMPARE(repository.phoneContacts(0, 100, QStringLiteral("Alice")).first().photoPng, QByteArray("test-photo"));
+    QVERIFY(repository.phoneContactForNumber(QStringLiteral("23")).id.isEmpty());
+    QVERIFY(repository.phoneContactForNumber(QStringLiteral("*123#")).id.isEmpty());
+    QVERIFY(repository.upsertPhoneContacts(QStringLiteral("b"), QStringLiteral("duplicate"), {
+        {QStringLiteral("b"), QStringLiteral("99"), QStringLiteral("Different person"), {QStringLiteral("123")}, {}},
+    }));
+    QVERIFY(repository.phoneContactForNumber(QStringLiteral("123")).id.isEmpty());
+    QVERIFY(repository.upsertPhoneContacts(QStringLiteral("b"), QStringLiteral("s2"), {
+        {QStringLiteral("b"), QStringLiteral("1"), QStringLiteral("Bea"), {}},
+    }));
+    QVERIFY(repository.finishPhoneContactsSnapshot(QStringLiteral("b"),
+        QStringLiteral("s2")));
+    QVERIFY(repository.upsertPhoneContacts(QStringLiteral("a"), QStringLiteral("s3"), {
+        {QStringLiteral("a"), QStringLiteral("2"), QStringLiteral("Bob"), {}},
+    }));
+    QVERIFY(repository.finishPhoneContactsSnapshot(QStringLiteral("a"),
+        QStringLiteral("s3")));
+    QCOMPARE(repository.phoneContacts(0, 100).size(), 2);
+    QVERIFY(repository.phoneContacts(0, 100, QStringLiteral("Alice")).isEmpty());
+    QVERIFY(repository.replaceRecentPhoneCalls(QStringLiteral("a"), {
+        {QStringLiteral("a"), QStringLiteral("1"), QStringLiteral("Bob"),
+            QStringLiteral("123"), QStringLiteral("missed"), 42},
+    }));
+    QCOMPARE(repository.recentPhoneCalls().size(), 1);
+    QVERIFY(repository.replaceRecentPhoneCalls(QStringLiteral("a"), {}));
+    QVERIFY(repository.recentPhoneCalls().isEmpty());
+    QVERIFY(repository.revokeDevice(QStringLiteral("b")));
+    QCOMPARE(repository.phoneContacts(0, 100).size(), 1);
+    QVERIFY(repository.clearPhoneContacts(QStringLiteral("a")));
+    QVERIFY(repository.phoneContacts(0, 100).isEmpty());
 }
 
 void RepositoryTest::outgoingFilesAreDeviceScoped()

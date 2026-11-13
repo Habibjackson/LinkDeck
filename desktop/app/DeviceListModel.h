@@ -10,7 +10,7 @@ class DeviceListModel final : public QAbstractListModel {
 
 public:
     enum Role { IdRole = Qt::UserRole + 1, NameRole, PlatformRole, LastSeenRole,
-        OnlineRole };
+        OnlineRole, PhoneStateRole };
     explicit DeviceListModel(QObject *parent = nullptr);
     int rowCount(const QModelIndex &parent = {}) const override;
     QVariant data(const QModelIndex &index, int role) const override;

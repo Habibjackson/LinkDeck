@@ -33,12 +33,14 @@ class NetworkPairingTest : public QObject {
 private slots:
     void pairsOnlyAfterDesktopApprovalAndRevokes();
     void rejectsIncorrectToken();
+    void rePairsAlreadyTrustedPhoneWithFreshInvitation();
     void importsAuthorizedMediaAndRejectsDuplicate();
     void acceptsOnlyBoundedSelectedMediaMetadata();
     void importsOnlyRequestedSelectedOriginal();
     void previewsOnlyRequestedSelectedImageWithoutImport();
     void outgoingFileIsDeviceScopedAndStreamsFromOffset();
     void shutsDownWithLiveConnection();
+    void phoneControlsRequireFreshAuthorizedStatus();
 };
 
 static void configureClient(QSslSocket &socket, const DesktopIdentity &identity)
@@ -110,7 +112,8 @@ void NetworkPairingTest::pairsOnlyAfterDesktopApprovalAndRevokes()
     hello.body = {{QStringLiteral("deviceId"), deviceId},
         {QStringLiteral("capabilities"),
             QJsonArray{QStringLiteral("notifications.forward"),
-                QStringLiteral("transfer.send"), QStringLiteral("share.receive")}}};
+                QStringLiteral("transfer.send"), QStringLiteral("share.receive"),
+                QStringLiteral("people.contacts"), QStringLiteral("people.calls")}}};
     client.write(protocol::encodeFrame(hello));
     QTRY_VERIFY_WITH_TIMEOUT(client.bytesAvailable() > 0, 3000);
     received.clear();
@@ -128,6 +131,93 @@ void NetworkPairingTest::pairsOnlyAfterDesktopApprovalAndRevokes()
     QVERIFY(decoder.feed(client.readAll(), &received, &error));
     QCOMPARE(received.front().kind, QStringLiteral("response"));
     QCOMPARE(received.front().requestId, ping.id);
+
+    protocol::Envelope contactsBegin;
+    contactsBegin.kind = QStringLiteral("request");
+    contactsBegin.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    contactsBegin.operation = QStringLiteral("people.contacts.begin");
+    client.write(protocol::encodeFrame(contactsBegin));
+    QTRY_VERIFY_WITH_TIMEOUT(client.bytesAvailable() > 0, 3000);
+    received.clear();
+    QVERIFY(decoder.feed(client.readAll(), &received, &error));
+    QCOMPARE(received.front().kind, QStringLiteral("response"));
+    const QString contactsSnapshot = received.front().body.value(
+        QStringLiteral("snapshotId")).toString();
+    QVERIFY(!contactsSnapshot.isEmpty());
+
+    QImage contactPhoto(192, 192, QImage::Format_ARGB32);
+    contactPhoto.fill(Qt::blue);
+    QByteArray contactPng;
+    QBuffer contactBuffer(&contactPng);
+    QVERIFY(contactBuffer.open(QIODevice::WriteOnly));
+    QVERIFY(contactPhoto.save(&contactBuffer, "PNG"));
+    protocol::Envelope contactsBatch;
+    contactsBatch.kind = QStringLiteral("request");
+    contactsBatch.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    contactsBatch.operation = QStringLiteral("people.contacts.batch");
+    contactsBatch.body = {{QStringLiteral("snapshotId"), contactsSnapshot},
+        {QStringLiteral("items"), QJsonArray{QJsonObject{
+            {QStringLiteral("id"), QStringLiteral("7")},
+            {QStringLiteral("name"), QStringLiteral("Alice")},
+            {QStringLiteral("photoPng"), QString::fromLatin1(contactPng.toBase64())},
+            {QStringLiteral("numbers"), QJsonArray{QStringLiteral("123")}},
+        }}}};
+    client.write(protocol::encodeFrame(contactsBatch));
+    QTRY_VERIFY_WITH_TIMEOUT(client.bytesAvailable() > 0, 3000);
+    received.clear();
+    QVERIFY(decoder.feed(client.readAll(), &received, &error));
+    QCOMPARE(received.front().kind, QStringLiteral("response"));
+
+    QCOMPARE(repository.phoneContacts(0, 100).first().photoPng, contactPng);
+    // Invalid/oversized optional thumbnails must not replace an accepted contact.
+    for (const QJsonValue &invalidPhoto : {QJsonValue(QStringLiteral("not-base64!")),
+            QJsonValue(42), QJsonValue(QString(43693, QLatin1Char('A')))}) {
+        auto invalid = contactsBatch;
+        invalid.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        auto item = contactsBatch.body.value(QStringLiteral("items")).toArray().first().toObject();
+        item.insert(QStringLiteral("photoPng"), invalidPhoto);
+        invalid.body.insert(QStringLiteral("items"), QJsonArray{item});
+        client.write(protocol::encodeFrame(invalid));
+        QTRY_VERIFY_WITH_TIMEOUT(client.bytesAvailable() > 0, 3000);
+        received.clear();
+        QVERIFY(decoder.feed(client.readAll(), &received, &error));
+        QCOMPARE(received.front().kind, QStringLiteral("error"));
+        QCOMPARE(repository.phoneContacts(0, 100).first().photoPng, contactPng);
+    }
+
+    protocol::Envelope contactsEnd;
+    contactsEnd.kind = QStringLiteral("request");
+    contactsEnd.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    contactsEnd.operation = QStringLiteral("people.contacts.end");
+    contactsEnd.body = {{QStringLiteral("snapshotId"), contactsSnapshot}};
+    client.write(protocol::encodeFrame(contactsEnd));
+    QTRY_VERIFY_WITH_TIMEOUT(client.bytesAvailable() > 0, 3000);
+    received.clear();
+    QVERIFY(decoder.feed(client.readAll(), &received, &error));
+    QCOMPARE(received.front().kind, QStringLiteral("response"));
+    QCOMPARE(repository.phoneContacts(0, 100).size(), 1);
+    QCOMPARE(repository.phoneContacts(0, 100).first().name,
+        QStringLiteral("Alice"));
+
+    protocol::Envelope recentCalls;
+    recentCalls.kind = QStringLiteral("request");
+    recentCalls.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    recentCalls.operation = QStringLiteral("people.calls.replace");
+    recentCalls.body = {{QStringLiteral("items"), QJsonArray{QJsonObject{
+        {QStringLiteral("id"), QStringLiteral("5")},
+        {QStringLiteral("name"), QStringLiteral("Alice")},
+        {QStringLiteral("number"), QStringLiteral("123")},
+        {QStringLiteral("type"), QStringLiteral("missed")},
+        {QStringLiteral("atMs"), 1000.0},
+    }}}};
+    client.write(protocol::encodeFrame(recentCalls));
+    QTRY_VERIFY_WITH_TIMEOUT(client.bytesAvailable() > 0, 3000);
+    received.clear();
+    QVERIFY(decoder.feed(client.readAll(), &received, &error));
+    QCOMPARE(received.front().kind, QStringLiteral("response"));
+    QCOMPARE(repository.recentPhoneCalls().size(), 1);
+    QCOMPARE(repository.recentPhoneCalls().first().type,
+        QStringLiteral("missed"));
 
     protocol::Envelope share;
     share.kind = QStringLiteral("request");
@@ -182,6 +272,13 @@ void NetworkPairingTest::pairsOnlyAfterDesktopApprovalAndRevokes()
     QCOMPARE(received.front().body.value(QStringLiteral("snapshotId")).toString(),
         snapshotBegin.id);
 
+    QImage appIcon(64, 64, QImage::Format_ARGB32);
+    appIcon.fill(Qt::blue);
+    QByteArray iconPng;
+    QBuffer iconBuffer(&iconPng);
+    QVERIFY(iconBuffer.open(QIODevice::WriteOnly));
+    QVERIFY(appIcon.save(&iconBuffer, "PNG"));
+    QSignalSpy alertSpy(&server, &NetworkServer::notificationArrived);
     protocol::Envelope posted;
     posted.kind = QStringLiteral("request");
     posted.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
@@ -191,6 +288,7 @@ void NetworkPairingTest::pairsOnlyAfterDesktopApprovalAndRevokes()
         {QStringLiteral("app"), QStringLiteral("Chat")},
         {QStringLiteral("title"), QStringLiteral("Hello")},
         {QStringLiteral("body"), QStringLiteral("Test body")},
+        {QStringLiteral("appIconPng"), QString::fromLatin1(iconPng.toBase64())},
         {QStringLiteral("postedAtMs"), double(QDateTime::currentMSecsSinceEpoch())}};
     client.write(protocol::encodeFrame(posted));
     QTRY_VERIFY_WITH_TIMEOUT(client.bytesAvailable() > 0, 3000);
@@ -198,6 +296,8 @@ void NetworkPairingTest::pairsOnlyAfterDesktopApprovalAndRevokes()
     QVERIFY(decoder.feed(client.readAll(), &received, &error));
     QCOMPARE(received.front().kind, QStringLiteral("response"));
     QCOMPARE(repository.notifications().size(), 1);
+    QCOMPARE(repository.notifications().first().appIconPng, iconPng);
+    QCOMPARE(alertSpy.size(), 0);
 
     protocol::Envelope snapshotEnd;
     snapshotEnd.kind = QStringLiteral("request");
@@ -210,6 +310,31 @@ void NetworkPairingTest::pairsOnlyAfterDesktopApprovalAndRevokes()
     QVERIFY(decoder.feed(client.readAll(), &received, &error));
     QCOMPARE(received.front().kind, QStringLiteral("response"));
     QVERIFY(repository.notifications().first().removedAt.isEmpty());
+
+    posted.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    posted.body.insert(QStringLiteral("title"), QStringLiteral("Detailed alert"));
+    client.write(protocol::encodeFrame(posted));
+    QTRY_VERIFY_WITH_TIMEOUT(client.bytesAvailable() > 0, 3000);
+    received.clear();
+    QVERIFY(decoder.feed(client.readAll(), &received, &error));
+    QCOMPARE(received.front().kind, QStringLiteral("response"));
+    QCOMPARE(alertSpy.size(), 1);
+    QCOMPARE(alertSpy.first().at(1).toString(), QStringLiteral("Detailed alert"));
+    QCOMPARE(alertSpy.first().at(2).toString(), QStringLiteral("Test body"));
+    QCOMPARE(alertSpy.first().at(3).toByteArray(), iconPng);
+
+    for (const QString &invalidIcon : {QStringLiteral("not PNG"), QString(21849, QLatin1Char('A'))}) {
+        auto invalid = posted;
+        invalid.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        invalid.body.insert(QStringLiteral("appIconPng"), invalidIcon);
+        client.write(protocol::encodeFrame(invalid));
+        QTRY_VERIFY_WITH_TIMEOUT(client.bytesAvailable() > 0, 3000);
+        received.clear();
+        QVERIFY(decoder.feed(client.readAll(), &received, &error));
+        QCOMPARE(received.front().kind, QStringLiteral("error"));
+        QCOMPARE(repository.notifications().first().appIconPng, iconPng);
+        QCOMPARE(alertSpy.size(), 1);
+    }
 
     protocol::Envelope removal;
     removal.kind = QStringLiteral("request");
@@ -312,6 +437,8 @@ void NetworkPairingTest::pairsOnlyAfterDesktopApprovalAndRevokes()
     QCOMPARE(repository.devices().size(), 0);
     QCOMPARE(repository.sharedItems().size(), 0);
     QCOMPARE(repository.notifications().size(), 0);
+    QVERIFY(repository.phoneContacts(0, 100).isEmpty());
+    QVERIFY(repository.recentPhoneCalls().isEmpty());
     QVERIFY(!server.isConnected(deviceId));
 }
 
@@ -336,6 +463,68 @@ void NetworkPairingTest::rejectsIncorrectToken()
     client.write(protocol::encodeFrame(request));
     QTRY_VERIFY_WITH_TIMEOUT(client.state() == QAbstractSocket::UnconnectedState, 3000);
     QCOMPARE(repository.devices().size(), 0);
+}
+
+void NetworkPairingTest::rePairsAlreadyTrustedPhoneWithFreshInvitation()
+{
+    DeviceRepository repository(QStringLiteral(":memory:"));
+    QVERIFY(repository.isOpen());
+    QString error;
+    const auto desktop = generateDesktopIdentity(&error);
+    const auto phone = generateDesktopIdentity(&error);
+    QVERIFY(desktop.has_value());
+    QVERIFY(phone.has_value());
+    const QString deviceId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    QVERIFY(repository.addDevice({deviceId, QStringLiteral("Test phone"),
+        QStringLiteral("android"), phone->certificateSha256, {}}));
+    NetworkServer server(&repository);
+    QVERIFY2(server.start(*desktop, &error, 0), qPrintable(error));
+    const QJsonObject invitation = QJsonDocument::fromJson(
+        server.beginPairing(QStringLiteral("127.0.0.1")).toUtf8()).object();
+    QVERIFY(!invitation.isEmpty());
+
+    QSslSocket wrong;
+    configureClient(wrong, *phone);
+    wrong.connectToHostEncrypted(QStringLiteral("127.0.0.1"), server.port());
+    QTRY_VERIFY_WITH_TIMEOUT(wrong.isEncrypted(), 5000);
+    protocol::Envelope invalid = pairingRequest(invitation);
+    invalid.body.insert(QStringLiteral("token"), QStringLiteral("wrong"));
+    wrong.write(protocol::encodeFrame(invalid));
+    QTRY_VERIFY_WITH_TIMEOUT(wrong.state() == QAbstractSocket::UnconnectedState, 3000);
+    QVERIFY(server.pendingPairing().isEmpty());
+    QCOMPARE(repository.devices().size(), 1);
+
+    QSslSocket client;
+    configureClient(client, *phone);
+    client.connectToHostEncrypted(QStringLiteral("127.0.0.1"), server.port());
+    QTRY_VERIFY_WITH_TIMEOUT(client.isEncrypted(), 5000);
+    const protocol::Envelope request = pairingRequest(invitation);
+    client.write(protocol::encodeFrame(request));
+    QTRY_VERIFY_WITH_TIMEOUT(!server.pendingPairing().isEmpty(), 3000);
+    QCOMPARE(server.pendingPairing().value(QStringLiteral("fingerprint")).toString(),
+        phone->certificateSha256);
+    QVERIFY(server.approvePairing(request.id));
+    QTRY_VERIFY_WITH_TIMEOUT(client.bytesAvailable() > 0, 3000);
+    protocol::FrameDecoder decoder;
+    QVector<protocol::Envelope> received;
+    QVERIFY(decoder.feed(client.readAll(), &received, &error));
+    QCOMPARE(received.size(), 1);
+    QCOMPARE(received.front().kind, QStringLiteral("response"));
+    QCOMPARE(received.front().requestId, request.id);
+    QCOMPARE(received.front().body.value(QStringLiteral("deviceId")).toString(), deviceId);
+    QCOMPARE(repository.devices().size(), 1);
+
+    protocol::Envelope hello;
+    hello.kind = QStringLiteral("hello");
+    hello.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    hello.body = {{QStringLiteral("deviceId"), deviceId}};
+    client.write(protocol::encodeFrame(hello));
+    QTRY_VERIFY_WITH_TIMEOUT(client.bytesAvailable() > 0, 3000);
+    received.clear();
+    QVERIFY(decoder.feed(client.readAll(), &received, &error));
+    QCOMPARE(received.size(), 1);
+    QCOMPARE(received.front().kind, QStringLiteral("hello"));
+    QVERIFY(server.isConnected(deviceId));
 }
 
 void NetworkPairingTest::acceptsOnlyBoundedSelectedMediaMetadata()
@@ -424,6 +613,31 @@ void NetworkPairingTest::acceptsOnlyBoundedSelectedMediaMetadata()
     QVERIFY(decoder.feed(client.readAll(), &received, &error));
     QCOMPARE(received.front().kind, QStringLiteral("error"));
     QCOMPARE(repository.selectedMedia(0, 1).first().thumbnailJpeg, jpeg);
+
+    protocol::Envelope snapshot;
+    snapshot.kind = QStringLiteral("request");
+    snapshot.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    snapshot.operation = QStringLiteral("media.catalog.begin");
+    client.write(protocol::encodeFrame(snapshot));
+    QTRY_VERIFY_WITH_TIMEOUT(client.bytesAvailable() > 0, 3000);
+    received.clear();
+    QVERIFY(decoder.feed(client.readAll(), &received, &error));
+    QCOMPARE(received.front().kind, QStringLiteral("response"));
+    const QString snapshotId = received.front().body.value(
+        QStringLiteral("snapshotId")).toString();
+    QVERIFY(!snapshotId.isEmpty());
+
+    protocol::Envelope endSnapshot;
+    endSnapshot.kind = QStringLiteral("request");
+    endSnapshot.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    endSnapshot.operation = QStringLiteral("media.catalog.end");
+    endSnapshot.body = {{QStringLiteral("snapshotId"), snapshotId}};
+    client.write(protocol::encodeFrame(endSnapshot));
+    QTRY_VERIFY_WITH_TIMEOUT(client.bytesAvailable() > 0, 3000);
+    received.clear();
+    QVERIFY(decoder.feed(client.readAll(), &received, &error));
+    QCOMPARE(received.front().kind, QStringLiteral("response"));
+    QCOMPARE(repository.selectedMediaCount(deviceId), 0);
 
     protocol::Envelope clear;
     clear.kind = QStringLiteral("request");
@@ -1035,6 +1249,138 @@ void NetworkPairingTest::shutsDownWithLiveConnection()
     // Destroying the server must safely close sockets with live handlers.
     server.reset();
     QTRY_VERIFY_WITH_TIMEOUT(client.state() == QAbstractSocket::UnconnectedState, 3000);
+}
+
+
+void NetworkPairingTest::phoneControlsRequireFreshAuthorizedStatus()
+{
+    DeviceRepository repository(QStringLiteral(":memory:"));
+    QString error;
+    const auto desktop = generateDesktopIdentity(&error);
+    const auto phone = generateDesktopIdentity(&error);
+    QVERIFY(desktop && phone);
+    const QString deviceId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    QVERIFY(repository.addDevice({deviceId, QStringLiteral("Phone"), QStringLiteral("android"), phone->certificateSha256, {}}));
+    NetworkServer server(&repository);
+    QVERIFY(server.start(*desktop, &error, 0));
+    QVERIFY(!server.queuePhoneControl(deviceId, QStringLiteral("ring"), QStringLiteral("on")).isEmpty());
+    QSslSocket client;
+    configureClient(client, *phone);
+    client.connectToHostEncrypted(QStringLiteral("127.0.0.1"), server.port());
+    QTRY_VERIFY_WITH_TIMEOUT(client.isEncrypted(), 5000);
+    protocol::FrameDecoder decoder;
+    QVector<protocol::Envelope> received;
+    auto exchange = [&](const QString &operation, const QJsonObject &body, const QString &kind = QStringLiteral("request")) {
+        protocol::Envelope frame;
+        frame.kind = kind; frame.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        frame.operation = operation; frame.body = body;
+        received.clear(); client.write(protocol::encodeFrame(frame));
+        QTRY_VERIFY_WITH_TIMEOUT(client.bytesAvailable() > 0, 3000);
+        QVERIFY(decoder.feed(client.readAll(), &received, &error));
+        QVERIFY(!received.isEmpty());
+    };
+    exchange({}, {{QStringLiteral("deviceId"), deviceId},
+        {QStringLiteral("capabilities"), QJsonArray{QStringLiteral("phone.controls"), QStringLiteral("phone.sync"), QStringLiteral("notifications.forward"), QStringLiteral("notifications.actions")}}}, QStringLiteral("hello"));
+    QVERIFY(!server.isConnected(deviceId));
+    QVERIFY(!server.phoneState(deviceId).value(QStringLiteral("controlsReady")).toBool());
+    QJsonObject status{{QStringLiteral("battery"), 65}, {QStringLiteral("sound"), QStringLiteral("normal")},
+        {QStringLiteral("mediaTitle"), QString()}, {QStringLiteral("mediaArtist"), QString()}};
+    for (const QString &key : {QStringLiteral("dnd"), QStringLiteral("dndOwned"), QStringLiteral("policyAccess"),
+        QStringLiteral("mediaEnabled"), QStringLiteral("mediaAccess"), QStringLiteral("mediaActive"),
+        QStringLiteral("mediaPlaying"), QStringLiteral("ringing")}) status.insert(key, false);
+    auto invalid = status; invalid.insert(QStringLiteral("battery"), 101);
+    exchange(QStringLiteral("phone.status"), invalid);
+    QCOMPARE(received.front().kind, QStringLiteral("error"));
+    QVERIFY(repository.phoneStatus(deviceId).isEmpty());
+    exchange(QStringLiteral("phone.status"), status);
+    QCOMPARE(received.front().kind, QStringLiteral("response"));
+    QVERIFY(server.phoneState(deviceId).value(QStringLiteral("controlsReady")).toBool());
+    QImage wallpaper(128, 256, QImage::Format_RGB32);
+    wallpaper.fill(Qt::darkCyan);
+    QByteArray wallpaperJpeg;
+    QBuffer wallpaperBuffer(&wallpaperJpeg);
+    QVERIFY(wallpaperBuffer.open(QIODevice::WriteOnly));
+    QVERIFY(wallpaper.save(&wallpaperBuffer, "JPEG"));
+    status.insert(QStringLiteral("wallpaperState"), QStringLiteral("ready"));
+    status.insert(QStringLiteral("wallpaperJpeg"), QString::fromLatin1(wallpaperJpeg.toBase64()));
+    exchange(QStringLiteral("phone.status"), status);
+    QCOMPARE(received.front().kind, QStringLiteral("response"));
+    const auto wallpaperUrl = repository.phoneStatus(deviceId).value(QStringLiteral("wallpaperUrl")).toString();
+    QVERIFY(wallpaperUrl.startsWith(QStringLiteral("data:image/jpeg;base64,")));
+    for (const auto &badWallpaper : {QStringLiteral("invalid!"), QString(32769, QLatin1Char('A'))}) {
+        auto bad = status; bad.insert(QStringLiteral("wallpaperJpeg"), badWallpaper);
+        exchange(QStringLiteral("phone.status"), bad);
+        QCOMPARE(received.front().kind, QStringLiteral("error"));
+        QCOMPARE(repository.phoneStatus(deviceId).value(QStringLiteral("wallpaperUrl")).toString(), wallpaperUrl);
+    }
+    status.insert(QStringLiteral("wallpaperState"), QStringLiteral("permission"));
+    status.insert(QStringLiteral("wallpaperJpeg"), QString());
+    exchange(QStringLiteral("phone.status"), status);
+    QCOMPARE(received.front().kind, QStringLiteral("response"));
+    QVERIFY(repository.phoneStatus(deviceId).value(QStringLiteral("wallpaperUrl")).toString().isEmpty());
+    QVERIFY(!server.queuePhoneControl(deviceId, QStringLiteral("unsupported"), QStringLiteral("on")).isEmpty());
+    QVERIFY(!server.queuePhoneControl(QStringLiteral("other"), QStringLiteral("ring"), QStringLiteral("on")).isEmpty());
+    QVERIFY(server.queuePhoneControl(deviceId, QStringLiteral("ring"), QStringLiteral("on")).isEmpty());
+    QVERIFY(!server.queuePhoneControl(deviceId, QStringLiteral("ring"), QStringLiteral("on")).isEmpty());
+    exchange(QStringLiteral("phone.status"), status);
+    const QJsonArray commands = received.front().body.value(QStringLiteral("commands")).toArray();
+    QCOMPARE(commands.size(), 1);
+    const auto command = commands.first().toObject();
+    QCOMPARE(command.value(QStringLiteral("action")).toString(), QStringLiteral("ring"));
+    exchange(QStringLiteral("phone.status"), status);
+    QVERIFY(received.front().body.value(QStringLiteral("commands")).toArray().isEmpty());
+    exchange(QStringLiteral("phone.control.result"), {{QStringLiteral("id"), command.value(QStringLiteral("id"))},
+        {QStringLiteral("error"), QStringLiteral("Permission required")}});
+    QVERIFY(!server.phoneState(deviceId).value(QStringLiteral("pending")).toBool());
+    QCOMPARE(server.phoneState(deviceId).value(QStringLiteral("controlError")).toString(), QStringLiteral("Permission required"));
+    QVERIFY(server.queuePhoneControl(deviceId, QStringLiteral("sync"), QStringLiteral("all")).isEmpty());
+    exchange(QStringLiteral("phone.status"), status);
+    const auto sync = received.front().body.value(QStringLiteral("commands")).toArray().first().toObject();
+    QCOMPARE(sync.value(QStringLiteral("action")).toString(), QStringLiteral("sync"));
+    exchange(QStringLiteral("phone.control.result"), {{QStringLiteral("id"), sync.value(QStringLiteral("id"))}, {QStringLiteral("error"), QString()}});
+    status.insert(QStringLiteral("syncing"), false);
+    status.insert(QStringLiteral("syncError"), QString());
+    status.insert(QStringLiteral("syncVersion"), QUuid::createUuid().toString(QUuid::WithoutBraces));
+    exchange(QStringLiteral("phone.status"), status);
+    QCOMPARE(repository.phoneStatus(deviceId).value(QStringLiteral("syncVersion")).toString(), status.value(QStringLiteral("syncVersion")).toString());
+
+    const QString actionId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    const QJsonObject action{{"id", actionId}, {"label", "Reply"}, {"reply", true}};
+    QJsonObject notice{{"sourceKey", "action-note"}, {"packageName", "org.example.app"}, {"app", "Example"},
+        {"title", "Test"}, {"body", "Test notification"}, {"postedAtMs", double(QDateTime::currentMSecsSinceEpoch())},
+        {"actions", QJsonArray{action}}};
+    exchange(QStringLiteral("notification.upsert"), notice);
+    QCOMPARE(received.front().kind, QStringLiteral("response"));
+    QVERIFY(repository.notifications().first().actionsJson.contains(actionId));
+    auto malformed = notice; malformed.insert("actions", QJsonArray{action, action});
+    exchange(QStringLiteral("notification.upsert"), malformed);
+    QCOMPARE(received.front().kind, QStringLiteral("error"));
+    QVERIFY(!server.queueNotificationAction(deviceId, "action-note", actionId, "").isEmpty());
+    QVERIFY(!server.queueNotificationAction("another-phone", "action-note", actionId, "Test reply").isEmpty());
+    QVERIFY(!server.queueNotificationAction(deviceId, "action-note", QUuid::createUuid().toString(QUuid::WithoutBraces), "Test reply").isEmpty());
+    QVERIFY(server.queueNotificationAction(deviceId, "action-note", actionId, "Test reply").isEmpty());
+    exchange(QStringLiteral("phone.status"), status);
+    const auto notification = received.front().body.value("commands").toArray().first().toObject();
+    QCOMPARE(notification.value("action").toString(), QStringLiteral("notification"));
+    QCOMPARE(QJsonDocument::fromJson(notification.value("value").toString().toUtf8()).object().value("text").toString(), QStringLiteral("Test reply"));
+    exchange(QStringLiteral("phone.status"), status);
+    QVERIFY(received.front().body.value("commands").toArray().isEmpty());
+    exchange(QStringLiteral("phone.control.result"), {{"id", notification.value("id")}, {"error", ""}});
+    exchange(QStringLiteral("notification.remove"), {{"sourceKey", "action-note"}});
+    QVERIFY(!server.queueNotificationAction(deviceId, "action-note", actionId, "Test reply").isEmpty());
+    // An open TCP socket is not proof the phone is still reachable.
+    QTRY_VERIFY_WITH_TIMEOUT(!server.isConnected(deviceId), 18000);
+    QVERIFY(client.isEncrypted());
+    QCOMPARE(server.phoneState(deviceId).value("connection").toString(), QStringLiteral("reconnecting"));
+    QVERIFY(!server.phoneState(deviceId).value(QStringLiteral("controlsReady")).toBool());
+    QVERIFY(!server.queuePhoneControl(deviceId, QStringLiteral("ring"), QStringLiteral("on")).isEmpty());
+    exchange(QStringLiteral("phone.status"), status);
+    QVERIFY(server.isConnected(deviceId));
+    client.disconnectFromHost();
+    QTRY_VERIFY(!server.isConnected(deviceId));
+    QVERIFY(!server.phoneState(deviceId).value(QStringLiteral("controlsReady")).toBool());
+    QCOMPARE(server.phoneState(deviceId).value(QStringLiteral("battery")).toInt(), 65);
+    QVERIFY(!server.queuePhoneControl(deviceId, QStringLiteral("ring"), QStringLiteral("on")).isEmpty());
 }
 
 QTEST_GUILESS_MAIN(NetworkPairingTest)

@@ -6,20 +6,20 @@ Kotlin Android client. It implements QR invitation links, mutual TLS with pinned
 device certificates, explicit desktop approval, trusted-device storage,
 revocation, DNS-SD advertisement/discovery, foreground Android reconnection,
 user-initiated text/link sharing in both directions, selected Android notification forwarding,
-and approved Android-to-Linux file sending from the system document picker.
-The Android photo picker can send user-selected images and videos into dated
-desktop import folders. A separate document picker retains access to explicitly
-selected phone media and shows bounded previews on the desktop; the user can
-request an original from that catalog. The Photos page shows locally imported
-media. A selected image can also be viewed on demand from a temporary,
-size-limited original that expires without entering the import library; this
-path passed a loopback test and a 139-byte physical phone transfer. The desktop
+and approved Android-to-Linux file sending through Android's Share sheet.
+The phone asks Android for photo access; the user can grant all photos or a
+selected set on supported Android versions. The PC Photos page displays
+sharp thumbnails for the allowed library. Clicking a photo downloads its
+original into the dated Pictures/LinkDeck folder and opens it in the default
+image viewer; previously downloaded originals open immediately, including offline. The phone can also share contacts and, with a separate
+permission, recent call history alongside the PC dialer. The desktop
 can also queue a selected file for a phone to download and
 save in `Downloads/LinkDeck`. Android can instead use a user-selected folder
 through the system document picker. This path verifies the saved bytes and
 renames a temporary document before reporting success.
 The desktop stores notification history with an adjustable retention period and
-shows privacy-safe native alerts. The desktop also has a tested safe
+shows native alerts with the source app icon, title, and notification details.
+The desktop also has a tested safe
 incoming-file receiver with resumable partial files and atomic publication.
 The Linux Settings screen can choose or reset the incoming-file folder.
 Queued desktop files are opened without following a final symlink and checked
@@ -35,11 +35,21 @@ desktop address when multicast discovery is blocked.
 Desktop-to-phone text waits in a per-device queue until the phone app fetches
 it and the user taps Copy. Phone-to-desktop text arrives immediately.
 The phone can discard incomplete private downloads without touching verified
-files awaiting acknowledgement. Persistent mobile transfer jobs, notification actions,
-messaging, and calls are not implemented. The UI hides unsupported controls.
-Cellular call support
-remains gated on a real HFP audio/control test; a connected phone without a
-test call does not pass that gate. iOS requires a Mac and physical iPhone.
+files awaiting acknowledgement. Hover or keyboard-focus a recent-call or contact
+row to dial directly or compose an SMS in the main pane. A floating, always-on-top
+call window shows caller details, contact photos, mute, and audio switching. Calls use PipeWire's Bluetooth
+telephony service; SMS composition uses BlueZ's Message Access Profile. Select
+the paired Bluetooth phone in the inline connection selector, connect the relevant profile, and
+allow message access on Android if asked. No call or SMS is sent until its
+explicit action is pressed. PC call audio requires `pipewire-bin` and suitable
+microphone/speaker defaults; SMS requires `bluez-obexd`. SMS history, RCS,
+and persistent mobile transfer jobs are not implemented. App notification cards
+expose supported phone actions and inline replies; sending a reply requires an
+explicit Send click. Only enabled notification sources expose actions.
+Real cellular call audio and SMS delivery still require physical validation;
+connection detection alone does not pass that gate. iOS requires a Mac and
+physical iPhone. See [desktop communication](docs/desktop-communication.md)
+for setup, behavior, and the hardware verification record.
 
 ## Desktop build
 
@@ -48,6 +58,12 @@ minimum Qt version is 6.10. Required development dependencies are Qt Concurrent,
 DBus, Network, Qml, Quick, Sql, Test, and Widgets; OpenSSL; QtKeychain;
 libqrencode; and the Qt SQLite plugin. Avahi is used for DNS-SD when available;
 the manual address in the invitation works without it.
+On Ubuntu 26.04, install the QtKeychain and QR code development packages with
+`sudo apt install qtkeychain-qt6-dev libqrencode-dev`.
+The desktop uses Qt's SVG image plugin, Qt Quick Effects, and Qt Core QML
+settings (`qt6-svg-plugins`, `qml6-module-qtquick-effects`,
+`qml6-module-qtcore`, `qml6-module-qtquick-controls`, and
+`qml6-module-qtquick-dialogs` on Ubuntu); the DEB declares these runtime dependencies.
 
 ```sh
 cmake -S . -B build -DCMAKE_PREFIX_PATH=/path/to/Qt/gcc_64
@@ -60,6 +76,39 @@ Run `build/desktop/daemon/linkdeckd` in a graphical session, then
 `build/desktop/app/linkdeck`. The UI speaks to the daemon over the user session
 D-Bus. Closing the window does not stop the daemon. The desktop QR code opens
 LinkDeck on Android; users can also paste the invitation text in the phone app.
+Use Ctrl+1 through Ctrl+4 to open Calls, Photos, Contacts, and Files. The
+folder button opens transfers, and the gear opens Settings and paired devices.
+Home and the separate Notifications page have been removed; notifications stay
+in the phone sidebar.
+Photos has List and Grid controls; the layout choice is remembered. The grid
+shows labels on hover or keyboard focus and uses the full workspace width. Contact and
+recent-call rows reserve space for hover actions so labels do not move.
+The desktop adapts down to 640×520: the phone sidebar becomes a slim rail on
+narrow windows, keeping its wallpaper preview, battery, notifications, and sync
+shortcut visible. Clicking the phone opens the full controls. The full sidebar
+is 336 pixels wide; the middle list gets 56% of the remaining space and the
+right-hand panel gets 44%. Compact Calls/Messages views open the contact list through
+“Browse contacts.” Short windows let the phone controls and notifications
+scroll together. Updates retain list positions, the selected contact, and
+unsent message drafts; refreshing contacts preserves every page already loaded.
+The desktop uses charcoal surfaces, cyan accents, compact call rows, and a
+translucent phone/notification sidebar. Its frameless window supports dragging,
+edge resizing, minimize, maximize/restore, and close. When wallpaper sync is
+enabled on Android, the actual phone wallpaper becomes the blurred background. Calls, Messages, and Photos sit in the
+top navigation; Calls combines Recents and Contacts. File transfers remain in
+the folder button. The four phone shortcuts control Do Not Disturb, the sound
+profile, media access, and Ring my phone. The last loaded phone information
+remains visible offline, with the last connection time and live controls disabled.
+Contacts keeps its dialer visible without Bluetooth. Refresh requests a real
+phone sync; separate status heartbeats keep large photo updates from making
+the phone appear offline. Library changes refresh automatically, and unchanged
+photo libraries skip repeat thumbnail uploads.
+Settings remembers the light/dark palette, translucent panels, depth and blur,
+and reduced-motion preference. Menus use a frosted in-app backdrop on supported
+graphics backends; software rendering keeps the color treatment without GPU
+blur or shadows. Reduced motion removes animated transitions.
+If the development Qt build aborts on a GNOME `xsettings` schema error, launch
+the UI with `QT_QPA_PLATFORMTHEME=generic QT_QPA_PLATFORM=xcb build/desktop/app/linkdeck`.
 An installed build adds a D-Bus activation entry for on-demand daemon startup
 and a systemd user unit. Enable `linkdeckd.service` in the user session for
 automatic startup at login, or use the Settings toggle after installing the
@@ -83,10 +132,16 @@ cd android
 The debug APK is for local testing. It requests internet and, on API 37+, local
 network access. Notification forwarding is off until the user grants listener
 access in Android settings, enables forwarding, and selects source apps in
-LinkDeck. The system photo picker grants one-time import access, while the
-document picker grants revocable access to selected items for desktop browsing;
-no SMS, call-log, or broad storage permission is requested. A generated image completed
-a physical-device import; the desktop protocol test also covers approval,
+LinkDeck. Photo browsing requests Android's media permissions only when tapped;
+Android 14+ offers all or selected photos. Contacts and recent calls have
+separate permission buttons and can be stopped in the app. `READ_CALL_LOG` is
+restricted by [Google Play policy](https://support.google.com/googleplay/android-developer/answer/10208820),
+so a store release needs an approved declaration or a different product design.
+The policy lists cross-device call synchronization as a possible exception,
+subject to review; this display-only history is not guaranteed to qualify.
+The new permission sync and Share target still need
+physical-device validation. A generated image completed the earlier
+picker-based physical import; the desktop protocol test also covers approval,
 cataloging, and duplicate rejection.
 For custom phone save folders, [Android's Storage Access Framework](https://developer.android.com/training/data-storage/shared/documents-files)
 requires the user's folder selection; Android 11+ does not allow selecting the

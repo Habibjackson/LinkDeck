@@ -23,6 +23,10 @@ public slots:
     QString Version() const;
     QVariantMap Status() const;
     QVariantList Devices() const;
+    QString RequestPhoneSync(const QString &deviceId);
+    QString InvokeNotificationAction(const QString &deviceId, const QString &sourceKey, const QString &actionId, const QString &text);
+    QVariantMap PhotoFile(const QString &deviceId, const QString &assetId) const;
+    QString ControlPhone(const QString &deviceId, const QString &action, const QString &value);
     QVariantList SharedItems() const;
     bool ClearSharedItems();
     QString QueueShare(const QString &deviceId, const QString &text);
@@ -30,6 +34,7 @@ public slots:
     bool ClearOutgoingShares();
     QVariantList Notifications() const;
     bool ClearNotifications();
+    bool DismissNotification(const QString &deviceId, const QString &sourceKey);
     int NotificationRetentionDays() const;
     bool SetNotificationRetentionDays(int days);
     QVariantList Transfers() const;
@@ -40,6 +45,10 @@ public slots:
     bool ClearTransferHistory();
     QVariantList Photos() const;
     QVariantList SelectedMediaPage(int offset, int limit) const;
+    QVariantList PhoneContactsPage(int offset, int limit, const QString &search) const;
+    QVariantMap PhoneContactForNumber(const QString &number) const;
+    QVariantList DialerContacts(const QString &number) const;
+    QVariantList RecentPhoneCalls() const;
     bool ClearSelectedMedia();
     QString QueueSelectedMediaImport(const QString &deviceId,
         const QString &assetId);
@@ -67,6 +76,7 @@ signals:
     void TransfersChanged();
     void PhotosChanged();
     void SelectedMediaChanged();
+    void PhonePeopleChanged();
     void OutgoingFilesChanged();
 
 private:
@@ -75,6 +85,7 @@ private:
     QString m_state = QStringLiteral("initializing");
     QString m_detail = QStringLiteral("Checking secure credential storage");
     QTimer m_retentionTimer;
+    QTemporaryDir m_notificationIcons;
 };
 
 } // namespace linkdeck

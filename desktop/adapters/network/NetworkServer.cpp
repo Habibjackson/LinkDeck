@@ -38,6 +38,23 @@ NetworkServer::NetworkServer(DeviceRepository *repository, QObject *parent,
     const QString &selectedPhotoRoot)
     : QObject(parent), m_repository(repository), m_selectedPhotoRoot(selectedPhotoRoot)
 {
+    m_clock.start();
+    connect(&m_presenceTimer, &QTimer::timeout, this, [this]() {
+        for (QSslSocket *socket : m_sessions.keys()) {
+            const auto session = m_sessions.value(socket);
+            if (m_clock.elapsed() - session.lastActivity > 65000
+                && !session.transferReceiving && !session.outgoingSource) socket->abort();
+        }
+        emit devicesChanged();
+        for (const auto &id : m_phoneCommands.keys()) {
+            if (m_clock.elapsed() - m_phoneCommands.value(id).createdAt > 15000) {
+                m_phoneCommands.remove(id);
+                m_phoneControlErrors[id] = QStringLiteral("The phone did not respond. Reconnect and try again.");
+                emit devicesChanged();
+            }
+        }
+    });
+    m_presenceTimer.start(2000);
     m_server.setMaxPendingConnections(16);
     m_server.setHandshakeTimeout(5000);
     connect(&m_server, &QSslServer::pendingConnectionAvailable,
@@ -109,11 +126,91 @@ bool NetworkServer::isListening() const { return m_server.isListening(); }
 quint16 NetworkServer::port() const { return m_server.serverPort(); }
 bool NetworkServer::isConnected(const QString &deviceId) const
 {
+    const bool hasPhoneState = !m_repository->phoneStatus(deviceId).isEmpty();
     for (const Session &session : m_sessions) {
-        if (session.deviceId == deviceId && session.authenticated && session.helloReceived)
-            return true;
+        if (session.deviceId != deviceId || !session.authenticated || !session.helloReceived) continue;
+        if (hasPhoneState || session.capabilities.contains(QStringLiteral("phone.controls"))) {
+            if (session.lastPhoneStatus >= 0 && m_clock.elapsed() - session.lastPhoneStatus < 15000) return true;
+        } else if (m_clock.elapsed() - session.lastActivity <= 65000) return true;
     }
     return false;
+}
+
+QVariantMap NetworkServer::phoneState(const QString &deviceId) const
+{
+    QVariantMap state = m_repository->phoneStatus(deviceId);
+    bool ready = false;
+    for (const Session &session : m_sessions) {
+        if (session.deviceId == deviceId && session.authenticated && session.helloReceived
+            && session.lastPhoneStatus >= 0 && m_clock.elapsed() - session.lastPhoneStatus < 15000)
+            ready = true;
+    }
+    bool reconnecting = false;
+    bool syncSupported = false;
+    bool actionsSupported = false;
+    for (const Session &session : m_sessions) {
+        if (session.deviceId != deviceId || !session.authenticated || !session.helloReceived) continue;
+        if (session.capabilities.contains(QStringLiteral("phone.controls"))) {
+            reconnecting = true;
+            syncSupported |= session.capabilities.contains(QStringLiteral("phone.sync"));
+            actionsSupported |= session.capabilities.contains(QStringLiteral("notifications.actions"));
+        }
+    }
+    state.insert(QStringLiteral("connection"), ready ? QStringLiteral("connected") : reconnecting ? QStringLiteral("reconnecting") : QStringLiteral("offline"));
+    state.insert(QStringLiteral("syncSupported"), syncSupported);
+    state.insert(QStringLiteral("actionsSupported"), ready && actionsSupported);
+    state.insert(QStringLiteral("controlsReady"), ready);
+    state.insert(QStringLiteral("pending"), m_phoneCommands.contains(deviceId));
+    state.insert(QStringLiteral("controlError"), m_phoneControlErrors.value(deviceId));
+    return state;
+}
+
+QString NetworkServer::queuePhoneControl(const QString &deviceId, const QString &action,
+    const QString &value)
+{
+    const bool valid = (action == QLatin1String("sync") && value == QLatin1String("all")) || ((action == QLatin1String("dnd") || action == QLatin1String("media")
+        || action == QLatin1String("ring")) && (value == QLatin1String("on") || value == QLatin1String("off")))
+        || (action == QLatin1String("sound") && QStringList{QStringLiteral("normal"),
+            QStringLiteral("vibrate"), QStringLiteral("silent")}.contains(value))
+        || (action == QLatin1String("playback") && QStringList{QStringLiteral("play"),
+            QStringLiteral("pause"), QStringLiteral("next"), QStringLiteral("previous")}.contains(value));
+    if (!valid) return QStringLiteral("Unknown phone control.");
+    if (action == QLatin1String("sync") && !phoneState(deviceId).value(QStringLiteral("syncSupported")).toBool())
+        return QStringLiteral("Open the updated LinkDeck app on your phone to sync.");
+    if (!phoneState(deviceId).value(QStringLiteral("controlsReady")).toBool())
+        return QStringLiteral("Reconnect LinkDeck on your phone to use these controls.");
+    if (m_phoneCommands.contains(deviceId)) return QStringLiteral("Waiting for your phone to confirm the last change.");
+    m_phoneControlErrors.remove(deviceId);
+    m_phoneCommands.insert(deviceId, {QUuid::createUuid().toString(QUuid::WithoutBraces),
+        action, value, m_clock.elapsed(), false});
+    emit devicesChanged();
+    return {};
+}
+
+QString NetworkServer::queueNotificationAction(const QString &deviceId, const QString &sourceKey,
+    const QString &actionId, const QString &text)
+{
+    if (text.size() > 2000 || sourceKey.isEmpty() || sourceKey.size() > 512 || QUuid(actionId).isNull())
+        return QStringLiteral("This notification action is unavailable.");
+    if (!phoneState(deviceId).value(QStringLiteral("actionsSupported")).toBool())
+        return QStringLiteral("Connect your phone to use notification actions.");
+    if (m_phoneCommands.contains(deviceId)) return QStringLiteral("Waiting for your phone to finish the previous action.");
+    bool found = false;
+    for (const auto &notice : m_repository->notifications(500)) {
+        if (notice.deviceId != deviceId || notice.sourceKey != sourceKey || !notice.removedAt.isEmpty()) continue;
+        for (const auto &value : QJsonDocument::fromJson(notice.actionsJson.toUtf8()).array()) {
+            const auto action = value.toObject();
+            if (action.value(QStringLiteral("id")).toString() == actionId
+                && (action.value(QStringLiteral("reply")).toBool() ? !text.trimmed().isEmpty() : text.isEmpty())) found = true;
+        }
+    }
+    if (!found) return QStringLiteral("This notification has changed. Refresh and try again.");
+    const QJsonObject request{{QStringLiteral("sourceKey"), sourceKey}, {QStringLiteral("actionId"), actionId}, {QStringLiteral("text"), text}};
+    m_phoneControlErrors.remove(deviceId);
+    m_phoneCommands.insert(deviceId, {QUuid::createUuid().toString(QUuid::WithoutBraces), QStringLiteral("notification"),
+        QString::fromUtf8(QJsonDocument(request).toJson(QJsonDocument::Compact)), m_clock.elapsed(), false});
+    emit devicesChanged();
+    return {};
 }
 
 QString NetworkServer::suggestedHost()
@@ -188,9 +285,11 @@ bool NetworkServer::approvePairing(const QString &requestId)
     }
     QSslSocket *socket = m_pendingSocket;
     Session &session = m_sessions[socket];
-    const QString deviceId = QUuid::createUuid().toString(QUuid::WithoutBraces);
-    if (!m_repository->addDevice({deviceId, m_pendingName, m_pendingPlatform,
-            session.fingerprint, {}})) {
+    const bool alreadyTrusted = session.authenticated && !session.deviceId.isEmpty();
+    const QString deviceId = alreadyTrusted ? session.deviceId
+        : QUuid::createUuid().toString(QUuid::WithoutBraces);
+    if (!alreadyTrusted && !m_repository->addDevice({deviceId, m_pendingName,
+            m_pendingPlatform, session.fingerprint, {}})) {
         sendError(socket, requestId, QStringLiteral("CONFLICT"),
             QStringLiteral("Cannot save trusted device"));
         return false;
@@ -513,12 +612,14 @@ void NetworkServer::onConnectionAvailable()
         auto *socket = qobject_cast<QSslSocket *>(m_server.nextPendingConnection());
         if (!socket)
             continue;
+        socket->setSocketOption(QAbstractSocket::LowDelayOption, 1);
         if (m_sessions.size() >= 16 || socket->peerCertificate().isNull()) {
             socket->abort();
             socket->deleteLater();
             continue;
         }
         Session session;
+        session.lastActivity = m_clock.elapsed();
         session.fingerprint = QString::fromLatin1(
             socket->peerCertificate().digest(QCryptographicHash::Sha256).toHex());
         if (const auto trusted = m_repository->deviceByFingerprint(session.fingerprint)) {
@@ -560,6 +661,10 @@ void NetworkServer::onConnectionAvailable()
                 }
             }
             m_sessions.remove(socket);
+            if (session.lastPhoneStatus >= 0 && !phoneState(deviceId).value(QStringLiteral("controlsReady")).toBool()
+                && m_phoneCommands.remove(deviceId)) {
+                m_phoneControlErrors[deviceId] = QStringLiteral("The phone disconnected before confirming the change.");
+            }
             if (!deviceId.isEmpty())
                 emit devicesChanged();
             if (!transferId.isEmpty())
@@ -663,16 +768,17 @@ void NetworkServer::handleFrame(QSslSocket *socket, const protocol::Envelope &fr
     if (it == m_sessions.end())
         return;
     Session &session = it.value();
+    session.lastActivity = m_clock.elapsed();
     if (frame.major != 1 || frame.minor > 0) {
         sendError(socket, frame.id, QStringLiteral("UNSUPPORTED_VERSION"),
             QStringLiteral("No compatible protocol version"));
         socket->disconnectFromHost();
         return;
     }
-    if (!session.authenticated) {
-        if (frame.kind != QLatin1String("request")
-            || frame.operation != QLatin1String("pair.begin") || m_token.size() != 16
-            || m_pendingSocket || QDateTime::currentDateTimeUtc() >= m_expiresAt) {
+    if (!session.helloReceived && frame.kind == QLatin1String("request")
+        && frame.operation == QLatin1String("pair.begin")) {
+        if (m_token.size() != 16 || m_pendingSocket
+            || QDateTime::currentDateTimeUtc() >= m_expiresAt) {
             sendError(socket, frame.id, QStringLiteral("UNAUTHORIZED"),
                 QStringLiteral("Pairing invitation is unavailable"));
             socket->disconnectFromHost();
@@ -706,6 +812,116 @@ void NetworkServer::handleFrame(QSslSocket *socket, const protocol::Envelope &fr
         });
         return;
     }
+    if (!session.authenticated) {
+        sendError(socket, frame.id, QStringLiteral("UNAUTHORIZED"),
+            QStringLiteral("Pairing invitation is unavailable"));
+        socket->disconnectFromHost();
+        return;
+    }
+    if (session.helloReceived && frame.kind == QLatin1String("request")
+        && frame.operation.startsWith(QLatin1String("phone."))) {
+        if (!session.capabilities.contains(QStringLiteral("phone.controls"))) {
+            sendError(socket, frame.id, QStringLiteral("CAPABILITY_UNAVAILABLE"), QStringLiteral("Phone controls unavailable"));
+            return;
+        }
+        QJsonObject body;
+        if (frame.operation == QLatin1String("phone.status")) {
+            QJsonObject status;
+            const QStringList flags{QStringLiteral("dnd"), QStringLiteral("dndOwned"),
+                QStringLiteral("policyAccess"), QStringLiteral("mediaEnabled"), QStringLiteral("mediaAccess"),
+                QStringLiteral("mediaActive"), QStringLiteral("mediaPlaying"), QStringLiteral("ringing")};
+            bool valid = true;
+            for (const QString &key : flags) {
+                valid &= frame.body.value(key).isBool();
+                status.insert(key, frame.body.value(key));
+            }
+            const auto battery = frame.body.value(QStringLiteral("battery"));
+            const QString sound = frame.body.value(QStringLiteral("sound")).toString();
+            valid &= battery.isDouble() && battery.toDouble() == battery.toInt(-2)
+                && battery.toInt(-2) >= -1 && battery.toInt(-2) <= 100;
+            valid &= QStringList{QStringLiteral("normal"), QStringLiteral("vibrate"), QStringLiteral("silent")}.contains(sound);
+            status.insert(QStringLiteral("battery"), battery);
+            status.insert(QStringLiteral("sound"), sound);
+            for (const QString &key : {QStringLiteral("mediaTitle"), QStringLiteral("mediaArtist")}) {
+                const auto text = frame.body.value(key);
+                valid &= text.isString() && text.toString().size() <= 160;
+                status.insert(key, text);
+            }
+            for (const auto &key : {QStringLiteral("syncing"), QStringLiteral("syncError")}) {
+                const auto value = frame.body.value(key);
+                if (value.isUndefined()) continue;
+                valid &= key == QLatin1String("syncing") ? value.isBool() : value.isString() && value.toString().size() <= 200;
+                status.insert(key, value);
+            }
+            const auto syncVersion = frame.body.value(QStringLiteral("syncVersion"));
+            if (!syncVersion.isUndefined()) {
+                valid &= syncVersion.isString() && (syncVersion.toString().isEmpty() || !QUuid(syncVersion.toString()).isNull());
+                status.insert(QStringLiteral("syncVersion"), syncVersion);
+            }
+            const auto wallpaperState = frame.body.value(QStringLiteral("wallpaperState"));
+            if (!wallpaperState.isUndefined()) {
+                const QString state = wallpaperState.toString();
+                const auto encoded = frame.body.value(QStringLiteral("wallpaperJpeg"));
+                valid &= wallpaperState.isString() && QStringList{QStringLiteral("off"), QStringLiteral("permission"),
+                    QStringLiteral("ready"), QStringLiteral("live"), QStringLiteral("unavailable")}.contains(state);
+                valid &= encoded.isString() && encoded.toString().size() <= 32768;
+                QString url;
+                if (state == QLatin1String("ready") && valid) {
+                    const QByteArray jpeg = QByteArray::fromBase64(encoded.toString().toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
+                    QBuffer buffer; buffer.setData(jpeg); buffer.open(QIODevice::ReadOnly);
+                    QImageReader reader(&buffer, "jpeg");
+                    const auto size = reader.size();
+                    valid &= !jpeg.isEmpty() && jpeg.size() <= 24576 && size.width() > 0 && size.height() > 0
+                        && size.width() <= 256 && size.height() <= 512;
+                    if (valid) valid &= !reader.read().isNull();
+                    if (valid) url = QStringLiteral("data:image/jpeg;base64,") + QString::fromLatin1(jpeg.toBase64());
+                } else valid &= encoded.toString().isEmpty();
+                status.insert(QStringLiteral("wallpaperState"), state);
+                status.insert(QStringLiteral("wallpaperUrl"), url);
+            }
+            if (!valid) {
+                sendError(socket, frame.id, QStringLiteral("INVALID_REQUEST"), QStringLiteral("Invalid phone state"));
+                return;
+            }
+            if (!m_repository->savePhoneStatus(session.deviceId, status.toVariantMap())) {
+                sendError(socket, frame.id, QStringLiteral("RETRY_LATER"), QStringLiteral("Cannot save phone state"));
+                return;
+            }
+            session.lastPhoneStatus = m_clock.elapsed();
+            m_repository->updateLastSeen(session.deviceId);
+            QJsonArray commands;
+            auto command = m_phoneCommands.find(session.deviceId);
+            if (command != m_phoneCommands.end() && !command->delivered
+                && m_clock.elapsed() - command->createdAt <= 15000) {
+                commands.append(QJsonObject{{QStringLiteral("id"), command->id},
+                    {QStringLiteral("action"), command->action}, {QStringLiteral("value"), command->value}});
+                command->delivered = true;
+            }
+            body.insert(QStringLiteral("commands"), commands);
+        } else if (frame.operation == QLatin1String("phone.control.result")) {
+            const auto command = m_phoneCommands.constFind(session.deviceId);
+            if (command == m_phoneCommands.cend() || !command->delivered
+                || command->id != frame.body.value(QStringLiteral("id")).toString()
+                || !frame.body.value(QStringLiteral("error")).isString()
+                || frame.body.value(QStringLiteral("error")).toString().size() > 200) {
+                sendError(socket, frame.id, QStringLiteral("INVALID_REQUEST"), QStringLiteral("Unknown phone control"));
+                return;
+            }
+            m_phoneControlErrors[session.deviceId] = frame.body.value(QStringLiteral("error")).toString();
+            m_phoneCommands.remove(session.deviceId);
+        } else {
+            sendError(socket, frame.id, QStringLiteral("INVALID_REQUEST"), QStringLiteral("Unknown phone operation"));
+            return;
+        }
+        protocol::Envelope response;
+        response.kind = QStringLiteral("response");
+        response.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        response.requestId = frame.id;
+        response.body = body;
+        send(socket, response);
+        emit devicesChanged();
+        return;
+    }
     if (session.helloReceived && frame.kind == QLatin1String("request")
         && frame.operation == QLatin1String("session.ping")) {
         m_repository->updateLastSeen(session.deviceId);
@@ -714,6 +930,45 @@ void NetworkServer::handleFrame(QSslSocket *socket, const protocol::Envelope &fr
         response.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
         response.requestId = frame.id;
         send(socket, response);
+        return;
+    }
+    const auto acknowledge = [this, socket, &frame](const QJsonObject &body = {}) {
+        protocol::Envelope response;
+        response.kind = QStringLiteral("response");
+        response.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        response.requestId = frame.id;
+        response.body = body;
+        send(socket, response);
+    };
+    if (session.helloReceived && frame.kind == QLatin1String("request")
+        && frame.operation == QLatin1String("media.catalog.begin")) {
+        if (!session.capabilities.contains(QStringLiteral("media.selected"))) {
+            sendError(socket, frame.id, QStringLiteral("CAPABILITY_UNAVAILABLE"),
+                QStringLiteral("Phone media browsing is unavailable"));
+            return;
+        }
+        session.mediaSnapshotId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        session.mediaUpdates = 0;
+        acknowledge({{QStringLiteral("snapshotId"), session.mediaSnapshotId}});
+        return;
+    }
+    if (session.helloReceived && frame.kind == QLatin1String("request")
+        && frame.operation == QLatin1String("media.catalog.end")) {
+        if (session.mediaSnapshotId.isEmpty() || frame.body.value(
+                QStringLiteral("snapshotId")).toString() != session.mediaSnapshotId) {
+            sendError(socket, frame.id, QStringLiteral("INVALID_REQUEST"),
+                QStringLiteral("Unknown media snapshot"));
+            return;
+        }
+        if (!m_repository->finishSelectedMediaSnapshot(session.deviceId,
+                session.mediaSnapshotId)) {
+            sendError(socket, frame.id, QStringLiteral("RETRY_LATER"),
+                QStringLiteral("Cannot finish media snapshot"));
+            return;
+        }
+        session.mediaSnapshotId.clear();
+        acknowledge();
+        emit selectedMediaChanged();
         return;
     }
     if (session.helloReceived && frame.kind == QLatin1String("request")
@@ -728,6 +983,7 @@ void NetworkServer::handleFrame(QSslSocket *socket, const protocol::Envelope &fr
                 QStringLiteral("Cannot clear selected media"));
             return;
         }
+        session.mediaSnapshotId.clear();
         protocol::Envelope response;
         response.kind = QStringLiteral("response");
         response.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
@@ -780,14 +1036,9 @@ void NetworkServer::handleFrame(QSslSocket *socket, const protocol::Envelope &fr
                 QStringLiteral("Invalid selected media metadata"));
             return;
         }
-        if (m_repository->selectedMediaCount(session.deviceId) >= 500
-            && !m_repository->hasSelectedMedia(session.deviceId, assetId)) {
-            sendError(socket, frame.id, QStringLiteral("SIZE_LIMIT"),
-                QStringLiteral("Selected media catalog is full"));
-            return;
-        }
         if (!m_repository->upsertSelectedMedia({session.deviceId, assetId,
-                name, mime, qint64(size), captureDate, thumbnail, {}})) {
+                name, mime, qint64(size), captureDate, thumbnail, {}},
+                session.mediaSnapshotId)) {
             sendError(socket, frame.id, QStringLiteral("RETRY_LATER"),
                 QStringLiteral("Cannot save selected media"));
             return;
@@ -797,7 +1048,155 @@ void NetworkServer::handleFrame(QSslSocket *socket, const protocol::Envelope &fr
         response.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
         response.requestId = frame.id;
         send(socket, response);
-        emit selectedMediaChanged();
+        if (session.mediaSnapshotId.isEmpty() || ++session.mediaUpdates % 25 == 0) emit selectedMediaChanged();
+        return;
+    }
+    if (session.helloReceived && frame.kind == QLatin1String("request")
+        && frame.operation == QLatin1String("people.contacts.begin")) {
+        if (!session.capabilities.contains(QStringLiteral("people.contacts"))) {
+            sendError(socket, frame.id, QStringLiteral("CAPABILITY_UNAVAILABLE"),
+                QStringLiteral("Phone contacts are unavailable"));
+            return;
+        }
+        session.contactsSnapshotId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        acknowledge({{QStringLiteral("snapshotId"), session.contactsSnapshotId}});
+        return;
+    }
+    if (session.helloReceived && frame.kind == QLatin1String("request")
+        && frame.operation == QLatin1String("people.contacts.batch")) {
+        const QJsonValue itemsValue = frame.body.value(QStringLiteral("items"));
+        if (session.contactsSnapshotId.isEmpty() || frame.body.value(
+                QStringLiteral("snapshotId")).toString() != session.contactsSnapshotId
+            || !itemsValue.isArray() || itemsValue.toArray().size() > 20) {
+            sendError(socket, frame.id, QStringLiteral("INVALID_REQUEST"),
+                QStringLiteral("Invalid contact batch"));
+            return;
+        }
+        static const QRegularExpression numericId(QStringLiteral("^[0-9]{1,20}$"));
+        QList<PhoneContact> contacts;
+        for (const QJsonValue &value : itemsValue.toArray()) {
+            const QJsonObject item = value.toObject();
+            const QString id = item.value(QStringLiteral("id")).toString();
+            const QString name = item.value(QStringLiteral("name")).toString();
+            const QJsonValue numbersValue = item.value(QStringLiteral("numbers"));
+            if (!value.isObject() || !numericId.match(id).hasMatch()
+                || name.isEmpty() || name.size() > 256 || name.toUtf8().size() > 1024
+                || !numbersValue.isArray() || numbersValue.toArray().size() > 10) {
+                sendError(socket, frame.id, QStringLiteral("INVALID_REQUEST"),
+                    QStringLiteral("Invalid contact"));
+                return;
+            }
+            QStringList numbers;
+            for (const QJsonValue &number : numbersValue.toArray()) {
+                if (!number.isString() || number.toString().isEmpty()
+                    || number.toString().size() > 64) {
+                    sendError(socket, frame.id, QStringLiteral("INVALID_REQUEST"),
+                        QStringLiteral("Invalid phone number"));
+                    return;
+                }
+                numbers.append(number.toString());
+            }
+            const auto photoValue = item.value(QStringLiteral("photoPng"));
+            const QString encodedPhoto = photoValue.toString();
+            QByteArray photo;
+            bool validPhoto = photoValue.isUndefined() || (photoValue.isString() && encodedPhoto.isEmpty());
+            if (photoValue.isString() && !encodedPhoto.isEmpty() && encodedPhoto.size() <= 43692) {
+                photo = QByteArray::fromBase64(encodedPhoto.toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
+                QBuffer buffer(&photo);
+                buffer.open(QIODevice::ReadOnly);
+                QImageReader reader(&buffer, "png");
+                const QSize size = reader.size();
+                validPhoto = !photo.isEmpty() && photo.size() <= 32768
+                    && size.width() > 0 && size.height() > 0 && size.width() <= 192 && size.height() <= 192
+                    && !reader.read().isNull();
+            }
+            if (!validPhoto) {
+                sendError(socket, frame.id, QStringLiteral("INVALID_REQUEST"), QStringLiteral("Invalid contact photo"));
+                return;
+            }
+            contacts.append({session.deviceId, id, name, numbers, photo});
+        }
+        if (!m_repository->upsertPhoneContacts(session.deviceId,
+                session.contactsSnapshotId, contacts)) {
+            sendError(socket, frame.id, QStringLiteral("RETRY_LATER"),
+                QStringLiteral("Cannot save contacts"));
+            return;
+        }
+        acknowledge();
+        return;
+    }
+    if (session.helloReceived && frame.kind == QLatin1String("request")
+        && frame.operation == QLatin1String("people.contacts.end")) {
+        if (session.contactsSnapshotId.isEmpty() || frame.body.value(
+                QStringLiteral("snapshotId")).toString() != session.contactsSnapshotId) {
+            sendError(socket, frame.id, QStringLiteral("INVALID_REQUEST"),
+                QStringLiteral("Unknown contact snapshot"));
+            return;
+        }
+        if (!m_repository->finishPhoneContactsSnapshot(session.deviceId,
+                session.contactsSnapshotId)) {
+            sendError(socket, frame.id, QStringLiteral("RETRY_LATER"),
+                QStringLiteral("Cannot finish contact snapshot"));
+            return;
+        }
+        session.contactsSnapshotId.clear();
+        acknowledge();
+        emit phonePeopleChanged();
+        return;
+    }
+    if (session.helloReceived && frame.kind == QLatin1String("request")
+        && frame.operation == QLatin1String("people.contacts.clear")) {
+        if (!session.capabilities.contains(QStringLiteral("people.contacts"))
+            || !m_repository->clearPhoneContacts(session.deviceId)) {
+            sendError(socket, frame.id, QStringLiteral("RETRY_LATER"),
+                QStringLiteral("Cannot clear contacts"));
+            return;
+        }
+        session.contactsSnapshotId.clear();
+        acknowledge();
+        emit phonePeopleChanged();
+        return;
+    }
+    if (session.helloReceived && frame.kind == QLatin1String("request")
+        && frame.operation == QLatin1String("people.calls.replace")) {
+        const QJsonValue itemsValue = frame.body.value(QStringLiteral("items"));
+        if (!session.capabilities.contains(QStringLiteral("people.calls"))
+            || !itemsValue.isArray() || itemsValue.toArray().size() > 100) {
+            sendError(socket, frame.id, QStringLiteral("INVALID_REQUEST"),
+                QStringLiteral("Invalid recent calls"));
+            return;
+        }
+        static const QRegularExpression numericId(QStringLiteral("^[0-9]{1,20}$"));
+        QList<RecentPhoneCall> calls;
+        for (const QJsonValue &value : itemsValue.toArray()) {
+            const QJsonObject item = value.toObject();
+            const QString id = item.value(QStringLiteral("id")).toString();
+            const QString name = item.value(QStringLiteral("name")).toString();
+            const QString number = item.value(QStringLiteral("number")).toString();
+            const QString type = item.value(QStringLiteral("type")).toString();
+            const QJsonValue atValue = item.value(QStringLiteral("atMs"));
+            const double atMs = atValue.toDouble(-1);
+            if (!value.isObject() || !numericId.match(id).hasMatch()
+                || name.size() > 256 || number.size() > 64
+                || (type != QLatin1String("incoming")
+                    && type != QLatin1String("outgoing")
+                    && type != QLatin1String("missed")
+                    && type != QLatin1String("other"))
+                || !atValue.isDouble() || atMs < 0 || atMs > 9007199254740991.0
+                || atMs != double(qint64(atMs))) {
+                sendError(socket, frame.id, QStringLiteral("INVALID_REQUEST"),
+                    QStringLiteral("Invalid call record"));
+                return;
+            }
+            calls.append({session.deviceId, id, name, number, type, qint64(atMs)});
+        }
+        if (!m_repository->replaceRecentPhoneCalls(session.deviceId, calls)) {
+            sendError(socket, frame.id, QStringLiteral("RETRY_LATER"),
+                QStringLiteral("Cannot save recent calls"));
+            return;
+        }
+        acknowledge();
+        emit phonePeopleChanged();
         return;
     }
     if (session.helloReceived && frame.kind == QLatin1String("request")
@@ -1364,16 +1763,44 @@ void NetworkServer::handleFrame(QSslSocket *socket, const protocol::Envelope &fr
             return;
         }
         if (frame.operation == QLatin1String("notification.upsert")) {
+            const auto actionValue = frame.body.value(QStringLiteral("actions"));
+            const auto actions = actionValue.toArray();
+            bool validActions = actionValue.isUndefined() || (actionValue.isArray() && actions.size() <= 3);
+            QSet<QString> actionIds;
+            for (const auto &value : actions) {
+                const auto action = value.toObject();
+                const auto id = action.value(QStringLiteral("id")).toString();
+                const auto label = action.value(QStringLiteral("label")).toString();
+                validActions &= value.isObject() && !QUuid(id).isNull() && !actionIds.contains(id)
+                    && !label.trimmed().isEmpty() && label.size() <= 80 && action.value(QStringLiteral("reply")).isBool();
+                actionIds.insert(id);
+            }
+            const QString actionsJson = QString::fromUtf8(QJsonDocument(actions).toJson(QJsonDocument::Compact));
             const QString packageName = frame.body.value(QStringLiteral("packageName")).toString();
             const QString app = frame.body.value(QStringLiteral("app")).toString();
             const QString title = frame.body.value(QStringLiteral("title")).toString();
             const QString body = frame.body.value(QStringLiteral("body")).toString();
+            const QString encodedIcon = frame.body.value(QStringLiteral("appIconPng")).toString();
+            QByteArray appIcon;
+            bool validIcon = encodedIcon.isEmpty();
+            if (!encodedIcon.isEmpty() && encodedIcon.size() <= 21848) {
+                appIcon = QByteArray::fromBase64(encodedIcon.toLatin1(),
+                    QByteArray::AbortOnBase64DecodingErrors);
+                QBuffer buffer(&appIcon);
+                buffer.open(QIODevice::ReadOnly);
+                QImageReader reader(&buffer, "png");
+                const QSize size = reader.size();
+                validIcon = !appIcon.isEmpty() && appIcon.size() <= 16384
+                    && size.width() > 0 && size.height() > 0
+                    && size.width() <= 96 && size.height() <= 96
+                    && !reader.read().isNull();
+            }
             const QJsonValue timeValue = frame.body.value(QStringLiteral("postedAtMs"));
             const double postedAtMs = timeValue.toDouble(-1);
             const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
             static const QRegularExpression packagePattern(
                 QStringLiteral("^[A-Za-z0-9_.]{1,256}$"));
-            if (!packagePattern.match(packageName).hasMatch() || app.isEmpty()
+            if (!validActions || actionsJson.size() > 4096 || !validIcon || !packagePattern.match(packageName).hasMatch() || app.isEmpty()
                 || app.size() > 120 || title.size() > 512 || body.size() > 2048
                 || !timeValue.isDouble() || postedAtMs < 946684800000.0
                 || postedAtMs > nowMs + 86400000.0
@@ -1387,7 +1814,7 @@ void NetworkServer::handleFrame(QSslSocket *socket, const protocol::Envelope &fr
             const QString postedAt = QDateTime::fromMSecsSinceEpoch(qint64(postedAtMs),
                 QTimeZone::UTC).toString(Qt::ISODateWithMs);
             const auto changed = m_repository->upsertNotification({session.deviceId,
-                sourceKey, packageName, app, title, body, postedAt, {}});
+                sourceKey, packageName, app, title, body, postedAt, {}, appIcon, actionsJson});
             if (changed == NotificationWriteResult::Error) {
                 sendError(socket, frame.id, QStringLiteral("RETRY_LATER"),
                     QStringLiteral("Cannot save notification"));
@@ -1399,7 +1826,7 @@ void NetworkServer::handleFrame(QSslSocket *socket, const protocol::Envelope &fr
             if (changed == NotificationWriteResult::Changed) {
                 emit notificationsChanged();
                 if (!session.snapshotOpen)
-                    emit notificationArrived(app);
+                    emit notificationArrived(app, title, body, appIcon);
             }
             return;
         }
@@ -1434,10 +1861,12 @@ void NetworkServer::handleFrame(QSslSocket *socket, const protocol::Envelope &fr
     hello.kind = QStringLiteral("hello");
     hello.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
     hello.body = {{QStringLiteral("deviceId"), session.deviceId},
-        {QStringLiteral("capabilities"), QJsonArray{QStringLiteral("share.text"),
+        {QStringLiteral("capabilities"), QJsonArray{QStringLiteral("phone.controls"), QStringLiteral("phone.sync"), QStringLiteral("notifications.actions"), QStringLiteral("share.text"),
             QStringLiteral("share.receive"),
             QStringLiteral("notifications.forward"),
-            QStringLiteral("transfer.receive")}}};
+            QStringLiteral("transfer.receive"),
+            QStringLiteral("media.selected"), QStringLiteral("media.preview"),
+            QStringLiteral("people.contacts"), QStringLiteral("people.calls")}}};
     send(socket, hello);
     emit devicesChanged();
 }

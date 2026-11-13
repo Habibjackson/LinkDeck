@@ -8,25 +8,32 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.provider.Settings
-import android.provider.MediaStore
 import android.util.Log
 import android.view.ViewGroup
+import android.view.Gravity
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.view.View
 import android.net.Uri
 import android.text.InputFilter
 import org.linkdeck.app.discovery.DesktopDiscovery
 import org.linkdeck.app.connection.DesktopConnectionService
+import org.linkdeck.app.connection.PhoneWallpaper
 import org.linkdeck.app.pairing.PairingCode
 import org.linkdeck.app.pairing.PairingClient
+import org.linkdeck.app.pairing.PhoneMediaLibrary
+import org.linkdeck.app.pairing.PhonePeople
 import org.linkdeck.app.pairing.SelectedMediaCatalog
 import org.linkdeck.app.pairing.PhoneSaveDestination
 import org.linkdeck.app.pairing.TrustedDesktopStore
@@ -37,6 +44,8 @@ import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
     private lateinit var status: TextView
+    private lateinit var scroll: ScrollView
+    private lateinit var shareCard: LinearLayout
     private lateinit var candidates: TextView
     private lateinit var discovery: DesktopDiscovery
     private lateinit var trustedStore: TrustedDesktopStore
@@ -46,37 +55,63 @@ class MainActivity : Activity() {
     private lateinit var notificationApps: LinearLayout
     private lateinit var forwardingToggle: CheckBox
     private lateinit var transferRows: LinearLayout
-    private lateinit var mediaImportRows: LinearLayout
-    private lateinit var mediaBrowseRows: LinearLayout
-    private lateinit var selectedMediaCountStatus: TextView
+    private lateinit var photoAccessStatus: TextView
+    private lateinit var contactsAccessStatus: TextView
+    private lateinit var callsAccessStatus: TextView
+    private lateinit var photoAllowButton: Button
+    private lateinit var contactsAllowButton: Button
+    private lateinit var callsAllowButton: Button
+    private lateinit var photoSettingsButton: Button
+    private lateinit var photoStopButton: Button
+    private lateinit var contactsStopButton: Button
+    private lateinit var callsStopButton: Button
     private lateinit var desktopFiles: LinearLayout
     private lateinit var saveFolderStatus: TextView
+    private lateinit var wallpaperStatus: TextView
     private lateinit var incomingShares: LinearLayout
     private var manualAddress: String? = null
-    private var browseGeneration = 0
     private val worker = Executors.newFixedThreadPool(2)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val column = LinearLayout(this).apply {
+        val screen = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(32, 32, 32, 32)
+            setPadding(dp(18), dp(20), dp(18), dp(28))
+            setBackgroundColor(Color.rgb(15, 28, 34))
         }
-        val scroll = ScrollView(this).apply { addView(column) }
+        var column = addCard(screen)
+        scroll = ScrollView(this).apply {
+            isFillViewport = true
+            addView(screen)
+        }
         setContentView(scroll)
+        window.statusBarColor = Color.rgb(15, 28, 34)
+        window.navigationBarColor = Color.rgb(15, 28, 34)
+        window.decorView.systemUiVisibility = window.decorView.systemUiVisibility and
+            View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR.inv() and
+            View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR.inv()
         trustedStore = TrustedDesktopStore(this)
 
         column.addView(TextView(this).apply {
             text = "LinkDeck"
             textSize = 28f
         })
+        column.addView(TextView(this).apply {
+            text = "Your phone, nearby"
+        })
         status = TextView(this).apply {
             text = if (trustedStore.current() == null) "No desktop is paired"
-                else "Desktop paired. Tap Check connection to verify it is available."
+                else "Paired with your PC"
         }
         column.addView(status)
-        candidates = TextView(this).apply { text = "No desktop discovered" }
+        candidates = TextView(this).apply {
+            text = "No desktop discovered"
+            visibility = if (trustedStore.current() == null) View.VISIBLE else View.GONE
+        }
         column.addView(candidates)
+
+        val connectCard = addCard(screen, "Connect to PC")
+        column = connectCard
 
         discovery = DesktopDiscovery(this) { found ->
             runOnUiThread {
@@ -88,6 +123,7 @@ class MainActivity : Activity() {
             text = "Find nearby desktops"
             setOnClickListener {
                 if (localNetworkReady()) {
+                    candidates.visibility = View.VISIBLE
                     discovery.start()
                     status.text = "Searching the local network"
                 }
@@ -194,6 +230,7 @@ class MainActivity : Activity() {
                         trustedStore.save(trusted)
                         runOnUiThread {
                             status.text = "Paired and authenticated with desktop"
+                            candidates.visibility = View.GONE
                             startBackgroundConnection()
                         }
                     } catch (failure: Exception) {
@@ -227,6 +264,7 @@ class MainActivity : Activity() {
                 }
             }
         })
+        column = addCard(screen, "Connection settings")
         column.addView(Button(this).apply {
             text = "Keep connected in background"
             setOnClickListener {
@@ -254,16 +292,61 @@ class MainActivity : Activity() {
             setOnClickListener {
                 try {
                     SelectedMediaCatalog(this@MainActivity).clearLocalAccess()
-                    selectedMediaCountStatus.text = selectedMediaCountLabel()
+                    PhoneMediaLibrary(this@MainActivity).enabled = false
+                    PhonePeople(this@MainActivity).apply {
+                        contactsEnabled = false
+                        callsEnabled = false
+                    }
                     trustedStore.clear()
                     startService(Intent(this@MainActivity, DesktopConnectionService::class.java)
                         .setAction(DesktopConnectionService.ACTION_STOP))
                     status.text = "Desktop forgotten on this phone"
+                    candidates.visibility = View.VISIBLE
+                    updatePhoneDataControls()
                 } catch (failure: Exception) {
                     status.text = "Could not forget desktop: ${failure.message ?: "storage error"}"
                 }
             }
         })
+        column = addCard(screen, "Phone controls")
+        column.addView(TextView(this).apply {
+            text = "Your paired PC can change the sound profile, control media and ring this phone. Do Not Disturb needs Android access; media controls use notification access."
+        })
+        column.addView(Button(this).apply {
+            text = "Allow Do Not Disturb access"
+            setOnClickListener { startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)) }
+        })
+        column.addView(Button(this).apply {
+            text = "Stop ringing"
+            setOnClickListener {
+                startService(Intent(this@MainActivity, DesktopConnectionService::class.java)
+                    .setAction(DesktopConnectionService.ACTION_STOP_RING))
+            }
+        })
+        column = addCard(screen, "Phone wallpaper")
+        column.addView(TextView(this).apply {
+            text = "Show your actual wallpaper in the PC's phone preview. On Android 13 and later, Android requires All files access to read wallpaper. LinkDeck uses that access only for this preview; photo sharing still follows your photo permissions."
+        })
+        wallpaperStatus = TextView(this)
+        column.addView(wallpaperStatus)
+        column.addView(CheckBox(this).apply {
+            text = "Sync wallpaper to my paired PC"
+            isChecked = PhoneWallpaper(this@MainActivity).enabled
+            setOnCheckedChangeListener { _, checked ->
+                PhoneWallpaper(this@MainActivity).enabled = checked
+                updateWallpaperStatus()
+            }
+        })
+        column.addView(Button(this).apply {
+            text = "Allow wallpaper access"
+            setOnClickListener {
+                if (Build.VERSION.SDK_INT >= 33) {
+                    startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                        Uri.parse("package:$packageName")))
+                } else requestPermissions(arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE), REQUEST_WALLPAPER_PERMISSION)
+            }
+        })
+        column = addCard(screen, "Notifications")
         column.addView(TextView(this).apply {
             text = "Notification forwarding"
             textSize = 18f
@@ -300,6 +383,10 @@ class MainActivity : Activity() {
             text = "Refresh notification app list"
             setOnClickListener { renderNotificationApps() }
         })
+        shareCard = addCard(screen, "Share to PC")
+        column = shareCard
+        transferRows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        column.addView(transferRows)
         column.addView(TextView(this).apply { text = "Share text or a link"; textSize = 18f })
         sharedText = EditText(this).apply {
             hint = "Text or https:// link"
@@ -361,157 +448,109 @@ class MainActivity : Activity() {
         })
         incomingShares = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         column.addView(incomingShares)
-        column.addView(TextView(this).apply { text = "Send files"; textSize = 18f })
-        column.addView(Button(this).apply {
-            text = "Choose files to send"
-            setOnClickListener {
-                if (!localNetworkReady()) return@setOnClickListener
-                if (trustedStore.current() == null) {
-                    status.text = "Pair a desktop first"
-                    return@setOnClickListener
-                }
-                startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                    addCategory(Intent.CATEGORY_OPENABLE)
-                    type = "*/*"
-                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-                }, REQUEST_DOCUMENTS)
-            }
-        })
-        transferRows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        column.addView(transferRows)
         column.addView(TextView(this).apply {
-            text = "Select photos for desktop browsing"
-            textSize = 18f
+            text = "For files, photos, and links, tap Share in any Android app and choose Send to PC."
         })
+        val photosCard = addCard(screen, "Photos on PC")
+        column = photosCard
         column.addView(TextView(this).apply {
-            text = "This shares a small preview. Originals stay on this phone until you request an import from desktop."
+            text = "Choose all or selected photos in Android's permission prompt. Your PC shows previews; originals stay on your phone."
         })
-        column.addView(Button(this).apply {
-            text = "Choose photos to browse on desktop"
+        photoAccessStatus = TextView(this)
+        photoStopButton = Button(this).apply {
+            text = "Turn off"
+            contentDescription = "Stop showing photos on PC"
+            tag = INLINE_ACTION_TAG
             setOnClickListener {
-                if (!localNetworkReady()) return@setOnClickListener
-                if (trustedStore.current() == null) {
-                    status.text = "Pair a desktop first"
-                    return@setOnClickListener
-                }
-                browseGeneration++
-                mediaBrowseRows.removeAllViews()
-                mediaBrowseRows.addView(TextView(this@MainActivity).apply {
-                    text = "Waiting for browsing selection…"
-                })
-                startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                    addCategory(Intent.CATEGORY_OPENABLE)
-                    type = "*/*"
-                    putExtra(Intent.EXTRA_MIME_TYPES,
-                        arrayOf("image/*", "video/*"))
-                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-                }, REQUEST_BROWSE_MEDIA)
+                PhoneMediaLibrary(this@MainActivity).enabled = false
+                updatePhoneDataControls()
+                status.text = "Photo sharing stopped; PC updates when connected"
+                requestPhoneDataSync()
             }
-        })
-        mediaBrowseRows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        column.addView(mediaBrowseRows)
-        selectedMediaCountStatus = TextView(this).apply {
-            text = selectedMediaCountLabel()
         }
-        column.addView(selectedMediaCountStatus)
-        column.addView(Button(this).apply {
-            text = "Clear selected photo browsing access"
+        column.addView(accessRow(photoAccessStatus, photoStopButton))
+        photoAllowButton = Button(this).apply {
+            text = "Allow photos on PC"
             setOnClickListener {
-                isEnabled = false
-                browseGeneration++
-                val generation = browseGeneration
-                mediaBrowseRows.removeAllViews()
-                mediaBrowseRows.addView(TextView(this@MainActivity).apply {
-                    text = "Clearing browsing access…"
-                })
-                val desktop = trustedStore.current()
-                worker.execute {
-                    try {
-                        val (cleared, desktopCleared) = synchronized(
-                            SelectedMediaCatalog.syncLock) {
-                            val catalog = SelectedMediaCatalog(this@MainActivity)
-                            val count = catalog.clearLocalAccess()
-                            if (desktop != null) {
-                                try {
-                                    PairingClient().clearSelectedMedia(desktop)
-                                    catalog.markDesktopCleared()
-                                } catch (_: Exception) {
-                                    // Reconcile the desktop catalog on the next connection.
-                                }
-                            }
-                            count to !catalog.pendingDesktopClear()
-                        }
-                        runOnUiThread {
-                            val message = "Released access to $cleared selected item(s). " +
-                                (if (desktopCleared) "Desktop catalog cleared."
-                                else "Desktop catalog removal will sync when connected.")
-                            if (generation == browseGeneration) {
-                                mediaBrowseRows.removeAllViews()
-                                mediaBrowseRows.addView(TextView(this@MainActivity).apply {
-                                    text = message
-                                })
-                                selectedMediaCountStatus.text = selectedMediaCountLabel()
-                                status.text = message
-                            }
-                            isEnabled = true
-                        }
-                    } catch (failure: Exception) {
-                        runOnUiThread {
-                            if (generation == browseGeneration) {
-                                val message = "Could not clear selected access: " +
-                                    (failure.message ?: "storage error")
-                                mediaBrowseRows.removeAllViews()
-                                mediaBrowseRows.addView(TextView(this@MainActivity).apply {
-                                    text = message
-                                })
-                                status.text = message
-                            }
-                            isEnabled = true
-                        }
-                    }
-                }
-            }
-        })
-        column.addView(TextView(this).apply {
-            text = "Import originals to desktop now"
-            textSize = 18f
-        })
-        column.addView(TextView(this).apply {
-            text = "This sends original files immediately and asks for desktop approval."
-        })
-        column.addView(Button(this).apply {
-            text = "Send photos to desktop now"
-            setOnClickListener {
-                if (!localNetworkReady()) return@setOnClickListener
                 if (trustedStore.current() == null) {
                     status.text = "Pair a desktop first"
                     return@setOnClickListener
                 }
-                mediaImportRows.removeAllViews()
-                mediaImportRows.addView(TextView(this@MainActivity).apply {
-                    text = "Waiting for immediate import selection…"
-                })
-                if (Build.VERSION.SDK_INT >= 33) {
-                    val limit = minOf(2, MediaStore.getPickImagesMaxLimit())
-                    startActivityForResult(Intent(MediaStore.ACTION_PICK_IMAGES).apply {
-                        if (limit > 1) putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, limit)
-                    }, REQUEST_PHOTOS)
-                } else {
-                    startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                        addCategory(Intent.CATEGORY_OPENABLE)
-                        type = "*/*"
-                        putExtra(Intent.EXTRA_MIME_TYPES,
-                            arrayOf("image/*", "video/*"))
-                        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-                    }, REQUEST_PHOTOS)
-                }
+                val permissions = if (Build.VERSION.SDK_INT >= 34) arrayOf(
+                    Manifest.permission.READ_MEDIA_IMAGES,
+                    Manifest.permission.READ_MEDIA_VIDEO,
+                    Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
+                ) else if (Build.VERSION.SDK_INT >= 33) arrayOf(
+                    Manifest.permission.READ_MEDIA_IMAGES,
+                    Manifest.permission.READ_MEDIA_VIDEO,
+                ) else arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+                requestPermissions(permissions, REQUEST_MEDIA_PERMISSION)
             }
-        })
-        mediaImportRows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        column.addView(mediaImportRows)
+        }
+        column.addView(photoAllowButton)
+        photoSettingsButton = Button(this).apply {
+            text = "Change photo access in Android settings"
+            setOnClickListener { openAppPermissionSettings() }
+        }
+        column.addView(photoSettingsButton)
+
+        val peopleCard = addCard(screen, "Contacts and recent calls")
+        column = peopleCard
         column.addView(TextView(this).apply {
-            text = "Files from desktop"; textSize = 18f
+            text = "Let your PC show your contacts and recent calls. Android asks for each permission separately."
         })
+        contactsAccessStatus = TextView(this)
+        contactsStopButton = Button(this).apply {
+            text = "Turn off"
+            contentDescription = "Stop sharing contacts with PC"
+            tag = INLINE_ACTION_TAG
+            setOnClickListener {
+                PhonePeople(this@MainActivity).contactsEnabled = false
+                updatePhoneDataControls()
+                status.text = "Contact sharing stopped; PC updates when connected"
+                requestPhoneDataSync()
+            }
+        }
+        column.addView(accessRow(contactsAccessStatus, contactsStopButton))
+        contactsAllowButton = Button(this).apply {
+            text = "Allow contacts on PC"
+            setOnClickListener {
+                if (trustedStore.current() == null) {
+                    status.text = "Pair a desktop first"
+                    return@setOnClickListener
+                }
+                requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS),
+                    REQUEST_CONTACTS_PERMISSION)
+            }
+        }
+        column.addView(contactsAllowButton)
+        callsAccessStatus = TextView(this)
+        callsStopButton = Button(this).apply {
+            text = "Turn off"
+            contentDescription = "Stop sharing recent calls with PC"
+            tag = INLINE_ACTION_TAG
+            setOnClickListener {
+                PhonePeople(this@MainActivity).callsEnabled = false
+                updatePhoneDataControls()
+                status.text = "Recent call sharing stopped; PC updates when connected"
+                requestPhoneDataSync()
+            }
+        }
+        column.addView(accessRow(callsAccessStatus, callsStopButton))
+        callsAllowButton = Button(this).apply {
+            text = "Allow recent calls on PC"
+            setOnClickListener {
+                if (trustedStore.current() == null) {
+                    status.text = "Pair a desktop first"
+                    return@setOnClickListener
+                }
+                requestPermissions(arrayOf(Manifest.permission.READ_CALL_LOG),
+                    REQUEST_CALLS_PERMISSION)
+            }
+        }
+        column.addView(callsAllowButton)
+
+        column = addCard(screen, "Files from PC")
         saveFolderStatus = TextView(this).apply {
             text = phoneSaveFolderLabel()
         }
@@ -585,6 +624,18 @@ class MainActivity : Activity() {
                 }
             }
         })
+        screen.removeView(photosCard)
+        screen.addView(photosCard, 1)
+        screen.removeView(peopleCard)
+        screen.addView(peopleCard, 2)
+        screen.removeView(shareCard)
+        screen.addView(shareCard, 3)
+        if (trustedStore.current() == null) {
+            screen.removeView(connectCard)
+            screen.addView(connectCard, 1)
+        }
+        updatePhoneDataControls()
+        styleTree(screen)
         readPairingLink(intent)
         readSharedIntent(intent)
         if (trustedStore.current() != null && trustedStore.autoConnectEnabled()
@@ -616,156 +667,81 @@ class MainActivity : Activity() {
             }
             return
         }
-        if (requestCode != REQUEST_DOCUMENTS && requestCode != REQUEST_PHOTOS
-            && requestCode != REQUEST_BROWSE_MEDIA)
-            return
-        if (resultCode != RESULT_OK || data == null) {
-            val target = when (requestCode) {
-                REQUEST_BROWSE_MEDIA -> mediaBrowseRows
-                REQUEST_PHOTOS -> mediaImportRows
-                else -> transferRows
-            }
-            target.removeAllViews()
-            if (requestCode == REQUEST_BROWSE_MEDIA || requestCode == REQUEST_PHOTOS)
-                target.addView(TextView(this).apply {
-                    text = if (requestCode == REQUEST_BROWSE_MEDIA)
-                        "No photos chosen for desktop browsing"
-                    else "No photos chosen for immediate import"
-                })
+    }
+
+    private fun sendSharedUris(uris: List<Uri>, sharedMime: String?) {
+        if (trustedStore.current() == null) {
+            status.text = "Pair a desktop first, then share again"
             return
         }
-        if (requestCode == REQUEST_BROWSE_MEDIA) {
-            mediaBrowseRows.removeAllViews()
-            val generation = browseGeneration
-            val desktop = trustedStore.current() ?: return
-            val selected = mutableListOf<Uri>()
-            data.clipData?.let { clip ->
-                for (index in 0 until minOf(clip.itemCount, 20))
-                    selected.add(clip.getItemAt(index).uri)
-            }
-            if (selected.isEmpty()) data.data?.let(selected::add)
-            if (selected.isEmpty()) {
-                mediaBrowseRows.addView(TextView(this).apply {
-                    text = "No photos chosen for desktop browsing"
-                })
-                return
-            }
-            for (uri in selected) {
-                val progress = TextView(this).apply {
-                    text = "Preparing selected media preview…"
-                }
-                mediaBrowseRows.addView(progress)
-                try {
-                    contentResolver.takePersistableUriPermission(uri,
-                        Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                } catch (_: SecurityException) {
-                    progress.text = "Could not retain access to selected media"
-                    continue
-                }
-                worker.execute {
-                    try {
-                        val item = synchronized(SelectedMediaCatalog.syncLock) {
-                            val catalog = SelectedMediaCatalog(this)
-                            if (catalog.pendingDesktopClear()) {
-                                PairingClient().clearSelectedMedia(desktop)
-                                catalog.markDesktopCleared()
-                            }
-                            val selectedItem = catalog.remember(uri)
-                            PairingClient().uploadSelectedMedia(desktop, selectedItem,
-                                catalog.thumbnailJpeg(uri))
-                            selectedItem
-                        }
-                        runOnUiThread {
-                            selectedMediaCountStatus.text = selectedMediaCountLabel()
-                            if (generation == browseGeneration)
-                                progress.text = "${item.fileName}: available for desktop browsing"
-                        }
-                    } catch (failure: Exception) {
-                        runOnUiThread {
-                            selectedMediaCountStatus.text = selectedMediaCountLabel()
-                            if (generation == browseGeneration)
-                                progress.text = "Selected media: ${failure.message ?: "cannot share preview"}"
-                        }
-                    }
-                }
-            }
-            return
-        }
-        val purpose = if (requestCode == REQUEST_PHOTOS) "photo" else "file"
-        val targetRows = if (purpose == "photo") mediaImportRows else transferRows
-        targetRows.removeAllViews()
-        val selected = mutableListOf<Uri>()
-        data.clipData?.let { clip ->
-            for (index in 0 until minOf(clip.itemCount, 2))
-                selected.add(clip.getItemAt(index).uri)
-        }
-        if (selected.isEmpty()) data.data?.let(selected::add)
-        if (selected.isEmpty()) {
-            if (purpose == "photo") targetRows.addView(TextView(this).apply {
-                text = "No photos chosen for immediate import"
-            })
-            return
-        }
-        for (uri in selected) {
-            val progress = TextView(this).apply {
-                text = if (purpose == "photo") "Preparing selected media…"
-                    else "Preparing selected file…"
-            }
+        transferRows.removeAllViews()
+        for (uri in uris.take(20)) {
+            val progress = TextView(this).apply { text = "Preparing shared item…" }
             val retry = Button(this).apply {
-                text = "Retry transfer"; visibility = Button.GONE
+                text = "Retry transfer"
+                visibility = View.GONE
             }
-            targetRows.addView(progress)
-            targetRows.addView(retry)
+            transferRows.addView(progress)
+            transferRows.addView(retry)
             worker.execute {
                 try {
+                    val mime = contentResolver.getType(uri) ?: sharedMime.orEmpty()
+                    val purpose = if (mime.startsWith("image/") || mime.startsWith("video/"))
+                        "photo" else "file"
                     val prepared = PairingClient().prepareDocument(this, uri, purpose)
                     runOnUiThread {
-                        progress.text = "${prepared.fileName}: waiting for desktop approval"
+                        progress.text = "${prepared.fileName}: waiting for PC approval"
                         retry.setOnClickListener {
-                            retry.visibility = Button.GONE
+                            retry.visibility = View.GONE
                             sendPreparedDocument(prepared, progress, retry)
                         }
                     }
-                    sendPreparedDocument(prepared, progress, retry)
+                    transferPreparedDocument(prepared, progress, retry)
                 } catch (failure: Exception) {
                     runOnUiThread {
-                        progress.text = "File preparation failed: ${failure.message ?: "read error"}"
+                        progress.text = "Could not prepare share: ${failure.message ?: "read error"}"
                     }
                 }
             }
         }
+        status.text = if (uris.size > 20) "Sending the first 20 shared items"
+            else "Sending ${uris.size} shared item(s) to PC"
+        styleTree(transferRows)
     }
 
     private fun sendPreparedDocument(document: PairingClient.PreparedDocument,
         progress: TextView, retry: Button) {
+        worker.execute { transferPreparedDocument(document, progress, retry) }
+    }
+
+    private fun transferPreparedDocument(document: PairingClient.PreparedDocument,
+        progress: TextView, retry: Button) {
         val desktop = trustedStore.current()
         if (desktop == null) {
-            progress.text = "Desktop is no longer paired"
+            runOnUiThread { progress.text = "Desktop is no longer paired" }
             return
         }
-        worker.execute {
-            try {
-                var lastUpdate = 0L
-                val savedName = PairingClient().sendDocument(this, desktop, document) { sent, total ->
-                    val now = SystemClock.elapsedRealtime()
-                    if (now - lastUpdate >= 250 || sent == total) {
-                        lastUpdate = now
-                        runOnUiThread {
-                            progress.text = "${document.fileName}: $sent / $total bytes"
-                        }
+        try {
+            var lastUpdate = 0L
+            val savedName = PairingClient().sendDocument(this, desktop, document) { sent, total ->
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastUpdate >= 250 || sent == total) {
+                    lastUpdate = now
+                    runOnUiThread {
+                        progress.text = "${document.fileName}: $sent / $total bytes"
                     }
                 }
-                runOnUiThread {
-                    progress.text = if (document.purpose == "photo")
-                        "$savedName imported to desktop Pictures/LinkDeck"
-                    else "$savedName saved in the desktop inbox"
-                    retry.visibility = Button.GONE
-                }
-            } catch (failure: Exception) {
-                runOnUiThread {
-                    progress.text = "${document.fileName}: ${failure.message ?: "transfer failed"}"
-                    retry.visibility = Button.VISIBLE
-                }
+            }
+            runOnUiThread {
+                progress.text = if (document.purpose == "photo")
+                    "$savedName imported to desktop Pictures/LinkDeck"
+                else "$savedName saved in the desktop inbox"
+                retry.visibility = Button.GONE
+            }
+        } catch (failure: Exception) {
+            runOnUiThread {
+                progress.text = "${document.fileName}: ${failure.message ?: "transfer failed"}"
+                retry.visibility = Button.VISIBLE
             }
         }
     }
@@ -839,6 +815,7 @@ class MainActivity : Activity() {
                 }
             }
         }
+        styleTree(desktopFiles)
     }
 
     private fun showDesktopShares(desktop: org.linkdeck.app.pairing.TrustedDesktop,
@@ -870,11 +847,13 @@ class MainActivity : Activity() {
                 }
             })
         }
+        styleTree(incomingShares)
     }
 
     override fun onResume() {
         super.onResume()
-        selectedMediaCountStatus.text = selectedMediaCountLabel()
+        updateWallpaperStatus()
+        updatePhoneDataControls()
         if (trustedStore.current() != null && trustedStore.autoConnectEnabled()
             && (Build.VERSION.SDK_INT < 37 || checkSelfPermission(
                 "android.permission.ACCESS_LOCAL_NETWORK") == PackageManager.PERMISSION_GRANTED)) {
@@ -889,10 +868,93 @@ class MainActivity : Activity() {
         if (!hasNotificationAccess() && forwardingToggle.isChecked)
             forwardingToggle.isChecked = false
         renderNotificationApps()
+        if (trustedStore.current() != null && trustedStore.autoConnectEnabled())
+            requestPhoneDataSync()
     }
 
-    private fun selectedMediaCountLabel(): String =
-        "Saved browsing selections: ${SelectedMediaCatalog(this).selectedCount()}"
+    private fun updateWallpaperStatus() {
+        if (!::wallpaperStatus.isInitialized) return
+        val wallpaper = PhoneWallpaper(this)
+        wallpaperStatus.text = if (!wallpaper.enabled) "Wallpaper sync is off"
+            else if (!wallpaper.hasAccess()) "Allow wallpaper access below to sync the current image"
+            else "Wallpaper preview will sync while connected. Live wallpapers cannot be copied."
+    }
+
+    private fun photoAccessLabel(): String {
+        val library = PhoneMediaLibrary(this)
+        if (!library.enabled) return "Photo sharing is off"
+        if (!library.hasAccess()) return "Photo permission removed in Android settings"
+        if (Build.VERSION.SDK_INT < 33)
+            return "All photos and videos can appear on PC"
+        val images = checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES) ==
+            PackageManager.PERMISSION_GRANTED
+        val videos = checkSelfPermission(Manifest.permission.READ_MEDIA_VIDEO) ==
+            PackageManager.PERMISSION_GRANTED
+        return when {
+            images && videos -> "All photos and videos can appear on PC"
+            Build.VERSION.SDK_INT >= 34 && checkSelfPermission(
+                Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) ==
+                PackageManager.PERMISSION_GRANTED ->
+                "Only photos and videos selected in Android can appear on PC"
+            images -> "All photos can appear on PC"
+            else -> "All videos can appear on PC"
+        }
+    }
+
+    private fun contactsAccessLabel(): String {
+        val people = PhonePeople(this)
+        return if (people.contactsEnabled && people.canReadContacts())
+            "Contacts can appear on PC"
+        else if (people.contactsEnabled) "Contact permission removed in Android settings"
+        else "Contact sharing is off"
+    }
+
+    private fun callsAccessLabel(): String {
+        val people = PhonePeople(this)
+        return if (people.callsEnabled && people.canReadCalls())
+            "Recent calls can appear on PC"
+        else if (people.callsEnabled) "Call permission removed in Android settings"
+        else "Recent call sharing is off"
+    }
+
+    private fun updatePhoneDataControls() {
+        val library = PhoneMediaLibrary(this)
+        val mediaEnabled = library.enabled
+        val people = PhonePeople(this)
+        photoAccessStatus.text = photoAccessLabel()
+        contactsAccessStatus.text = contactsAccessLabel()
+        callsAccessStatus.text = callsAccessLabel()
+        photoAllowButton.visibility = if (!mediaEnabled || !library.hasAccess())
+            View.VISIBLE else View.GONE
+        contactsAllowButton.visibility = if (!people.contactsEnabled || !people.canReadContacts())
+            View.VISIBLE else View.GONE
+        callsAllowButton.visibility = if (!people.callsEnabled || !people.canReadCalls())
+            View.VISIBLE else View.GONE
+        photoSettingsButton.visibility = if (mediaEnabled && library.hasAccess())
+            View.VISIBLE else View.GONE
+        photoStopButton.visibility = if (mediaEnabled) View.VISIBLE else View.GONE
+        contactsStopButton.visibility = if (people.contactsEnabled) View.VISIBLE else View.GONE
+        callsStopButton.visibility = if (people.callsEnabled) View.VISIBLE else View.GONE
+    }
+
+    private fun requestPhoneDataSync() {
+        if (trustedStore.current() == null) return
+        if (!trustedStore.autoConnectEnabled()) {
+            status.text = "Turn on Keep connected to sync with your PC"
+            return
+        }
+        try {
+            startForegroundService(Intent(this, DesktopConnectionService::class.java)
+                .setAction(DesktopConnectionService.ACTION_SYNC))
+        } catch (_: RuntimeException) {
+            status.text = "Open LinkDeck again when the PC is available to sync"
+        }
+    }
+
+    private fun openAppPermissionSettings() {
+        startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.parse("package:$packageName")))
+    }
 
     private fun hasNotificationAccess(): Boolean =
         getSystemService(NotificationManager::class.java).isNotificationListenerAccessGranted(
@@ -906,6 +968,7 @@ class MainActivity : Activity() {
             notificationApps.addView(TextView(this).apply {
                 text = "Apps will appear here after they post a notification."
             })
+            styleTree(notificationApps)
             return
         }
         for (packageName in packages) {
@@ -923,17 +986,62 @@ class MainActivity : Activity() {
                 }
             })
         }
+        styleTree(notificationApps)
     }
 
     private fun readSharedIntent(intent: Intent) {
-        if (intent.action != Intent.ACTION_SEND || intent.type != "text/plain") return
-        val value = intent.getStringExtra(Intent.EXTRA_TEXT) ?: return
-        if (value.toByteArray(Charsets.UTF_8).size > 16384) {
-            status.text = "Shared text is too large"
-            return
+        if (intent.action != Intent.ACTION_SEND
+            && intent.action != Intent.ACTION_SEND_MULTIPLE) return
+        intent.getStringExtra(Intent.EXTRA_TEXT)?.let { value ->
+            if (value.toByteArray(Charsets.UTF_8).size <= 16384) {
+                sharedText.setText(value)
+                status.text = "Review shared text, then tap Send to desktop"
+            } else status.text = "Shared text is too large"
         }
-        sharedText.setText(value)
-        status.text = "Review the text, then tap Send to desktop"
+        val uris = LinkedHashSet<Uri>()
+        val clipCount = intent.clipData?.itemCount ?: 0
+        intent.clipData?.let { clip ->
+            for (index in 0 until minOf(clip.itemCount, 20))
+                clip.getItemAt(index).uri?.let(uris::add)
+        }
+        if (intent.action == Intent.ACTION_SEND) {
+            val single = if (Build.VERSION.SDK_INT >= 33)
+                intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+            }
+            single?.let(uris::add)
+        } else {
+            val multiple = if (Build.VERSION.SDK_INT >= 33)
+                intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
+            }
+            multiple?.forEach(uris::add)
+        }
+        val shared = uris.filter { it.scheme == "content" }.take(20)
+        if (shared.isNotEmpty()) {
+            transferRows.removeAllViews()
+            transferRows.addView(TextView(this).apply {
+                text = "${shared.size} item(s) received from Android Share"
+            })
+            transferRows.addView(Button(this).apply {
+                text = "Send shared items to PC"
+                setOnClickListener {
+                    if (!localNetworkReady()) return@setOnClickListener
+                    sendSharedUris(shared, intent.type)
+                }
+            })
+            styleTree(transferRows)
+            status.text = if (clipCount > 20 || uris.size > 20)
+                "Only the first 20 items can be sent at once"
+            else "Review the shared items, then send to your PC"
+        }
+        if (intent.hasExtra(Intent.EXTRA_TEXT) || shared.isNotEmpty()) {
+            scroll.post { scroll.smoothScrollTo(0, (shareCard.top - dp(16)).coerceAtLeast(0)) }
+        }
     }
 
     private fun readPairingLink(intent: Intent) {
@@ -972,6 +1080,35 @@ class MainActivity : Activity() {
             status.text = if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED)
                 "Local-network permission granted; tap Find nearby desktops"
             else "Local-network access denied; enable it in Android settings"
+        } else if (requestCode == REQUEST_MEDIA_PERMISSION) {
+            val library = PhoneMediaLibrary(this)
+            if (library.hasAccess()) {
+                synchronized(SelectedMediaCatalog.syncLock) {
+                    SelectedMediaCatalog(this).clearLocalAccess()
+                }
+                library.enabled = true
+                status.text = "Syncing allowed photos to PC"
+                requestPhoneDataSync()
+            } else status.text = "Photo access was not granted"
+            updatePhoneDataControls()
+        } else if (requestCode == REQUEST_WALLPAPER_PERMISSION) {
+            updateWallpaperStatus()
+        } else if (requestCode == REQUEST_CONTACTS_PERMISSION) {
+            val people = PhonePeople(this)
+            if (people.canReadContacts()) {
+                people.contactsEnabled = true
+                status.text = "Syncing contacts to PC"
+                requestPhoneDataSync()
+            } else status.text = "Contact access was not granted"
+            updatePhoneDataControls()
+        } else if (requestCode == REQUEST_CALLS_PERMISSION) {
+            val people = PhonePeople(this)
+            if (people.canReadCalls()) {
+                people.callsEnabled = true
+                status.text = "Syncing recent calls to PC"
+                requestPhoneDataSync()
+            } else status.text = "Recent call access was not granted"
+            updatePhoneDataControls()
         }
     }
 
@@ -982,14 +1119,110 @@ class MainActivity : Activity() {
     }
 
     companion object {
-        private const val REQUEST_DOCUMENTS = 2001
-        private const val REQUEST_PHOTOS = 2002
-        private const val REQUEST_BROWSE_MEDIA = 2003
         private const val REQUEST_SAVE_FOLDER = 2004
+        private const val REQUEST_MEDIA_PERMISSION = 2005
+        private const val REQUEST_CONTACTS_PERMISSION = 2006
+        private const val REQUEST_CALLS_PERMISSION = 2007
+        private const val REQUEST_WALLPAPER_PERMISSION = 2008
+        private const val INLINE_ACTION_TAG = "inline_action"
     }
 
     private fun phoneSaveFolderLabel(): String =
         if (PhoneSaveDestination(this).hasCustomFolder())
             "Desktop files save to your selected folder. If Android access expires, choose it again."
         else "Desktop files save to Downloads/LinkDeck by default."
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    private fun accessRow(label: TextView, action: Button): LinearLayout =
+        LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(label, LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(action, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                leftMargin = dp(8)
+            })
+        }
+
+    private fun addCard(screen: LinearLayout, title: String = ""): LinearLayout {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(16), dp(18), dp(16))
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(27, 48, 56))
+                cornerRadius = dp(18).toFloat()
+            }
+        }
+        screen.addView(card, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = dp(12)
+        })
+        if (title.isNotEmpty()) card.addView(TextView(this).apply {
+            text = title
+            textSize = 21f
+            setTypeface(typeface, Typeface.BOLD)
+        })
+        return card
+    }
+
+    private fun styleTree(view: View) {
+        when (view) {
+            is Button -> {
+                view.setAllCaps(false)
+                view.textSize = 15f
+                val inline = view.tag == INLINE_ACTION_TAG
+                view.minHeight = dp(if (inline) 40 else 48)
+                view.setPadding(dp(if (inline) 10 else 14), dp(9),
+                    dp(if (inline) 10 else 14), dp(9))
+                val label = view.text.toString()
+                val primary = label.startsWith("Allow") || label.startsWith("Pair")
+                    || label.startsWith("Send")
+                val danger = label.startsWith("Forget") || label.startsWith("Discard")
+                view.setTextColor(if (inline) Color.rgb(211, 228, 222)
+                    else if (primary) Color.rgb(15, 48, 40)
+                    else Color.rgb(238, 246, 243))
+                view.background = GradientDrawable().apply {
+                    setColor(when {
+                        inline -> Color.TRANSPARENT
+                        primary -> Color.rgb(114, 221, 186)
+                        danger -> Color.rgb(82, 53, 58)
+                        else -> Color.rgb(40, 67, 74)
+                    })
+                    if (inline) setStroke(dp(1), Color.rgb(87, 120, 122))
+                    cornerRadius = dp(12).toFloat()
+                }
+                (view.layoutParams as? LinearLayout.LayoutParams)?.let {
+                    if (!inline) {
+                        it.width = ViewGroup.LayoutParams.MATCH_PARENT
+                        it.topMargin = dp(8)
+                    }
+                    view.layoutParams = it
+                }
+            }
+            is EditText -> {
+                view.setTextColor(Color.rgb(238, 246, 243))
+                view.setHintTextColor(Color.rgb(142, 171, 165))
+                view.setPadding(dp(12), dp(10), dp(12), dp(10))
+                view.background = GradientDrawable().apply {
+                    setColor(Color.rgb(36, 60, 67))
+                    setStroke(dp(1), Color.rgb(62, 94, 99))
+                    cornerRadius = dp(10).toFloat()
+                }
+            }
+            is CheckBox -> view.setTextColor(Color.rgb(238, 246, 243))
+            is TextView -> {
+                view.setTextColor(if (view.textSize / resources.displayMetrics.scaledDensity
+                    >= 18f) Color.rgb(238, 246, 243)
+                    else Color.rgb(171, 196, 190))
+                if (view.textSize / resources.displayMetrics.scaledDensity >= 18f)
+                    view.setTypeface(view.typeface, Typeface.BOLD)
+            }
+        }
+        if (view is ViewGroup) {
+            for (index in 0 until view.childCount) styleTree(view.getChildAt(index))
+        }
+    }
+
 }

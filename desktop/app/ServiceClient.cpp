@@ -1,15 +1,28 @@
 #include "ServiceClient.h"
+#include "../core/ContactMatching.h"
 
 #include <QCoreApplication>
 #include <QDBusConnection>
+#include <QDBusArgument>
 #include <QDBusInterface>
 #include <QDBusMessage>
 #include <QDBusPendingCallWatcher>
 #include <QDBusPendingReply>
+#include <QDBusVariant>
 #include <QClipboard>
 #include <QGuiApplication>
+#include <QDesktopServices>
+#include <QDateTime>
+#include <QUrl>
 #include <QCryptographicHash>
 #include <QFile>
+#include <QSet>
+#include <algorithm>
+#include <QSaveFile>
+#include <QDir>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QStandardPaths>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFutureWatcher>
@@ -22,6 +35,27 @@ constexpr auto ObjectPath = "/org/linkdeck/Service1";
 constexpr auto SystemdName = "org.freedesktop.systemd1";
 constexpr auto SystemdPath = "/org/freedesktop/systemd1";
 constexpr auto UserUnit = "linkdeckd.service";
+
+QVariantMap decodedMap(QVariant value)
+{
+    if (value.metaType() == QMetaType::fromType<QDBusVariant>())
+        value = value.value<QDBusVariant>().variant();
+    QVariantMap result = value.metaType() == QMetaType::fromType<QDBusArgument>()
+        ? qdbus_cast<QVariantMap>(value.value<QDBusArgument>()) : value.toMap();
+    if (result.contains(QStringLiteral("phoneState")))
+        result[QStringLiteral("phoneState")] = decodedMap(result.value(QStringLiteral("phoneState")));
+    return result;
+}
+
+QVariantList decodedMaps(const QVariantList &items)
+{
+    QVariantList result;
+    result.reserve(items.size());
+    for (QVariant value : items) {
+        result.append(decodedMap(value));
+    }
+    return result;
+}
 }
 
 ServiceClient::ServiceClient(QObject *parent)
@@ -30,8 +64,44 @@ ServiceClient::ServiceClient(QObject *parent)
     , m_watcher(QString::fromLatin1(ServiceName), QDBusConnection::sessionBus(),
           QDBusServiceWatcher::WatchForOwnerChange, this)
 {
+    m_galleryRefreshTimer.setSingleShot(true);
+    m_galleryRefreshTimer.setInterval(400);
+    connect(&m_galleryRefreshTimer, &QTimer::timeout, this, &ServiceClient::refreshSelectedMedia);
+    m_photoOpenTimer.setInterval(750);
+    connect(&m_photoOpenTimer, &QTimer::timeout, this, &ServiceClient::checkPhotoFile);
+    m_cachePath = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)
+        + QStringLiteral("/last-phone-state.json");
+    restoreCache();
+    m_dialerSearchTimer.setSingleShot(true);
+    m_dialerSearchTimer.setInterval(160);
+    connect(&m_dialerSearchTimer, &QTimer::timeout, this, [this]() {
+        if (!m_available || dialerDigits(m_dialerQuery).size() < 2) return;
+        const auto request = m_dialerRequest;
+        const auto epoch = m_serviceEpoch;
+        QDBusInterface service(QString::fromLatin1(ServiceName), QString::fromLatin1(ObjectPath),
+            QString::fromLatin1(ServiceName), QDBusConnection::sessionBus());
+        auto *watcher = new QDBusPendingCallWatcher(service.asyncCall(QStringLiteral("DialerContacts"), m_dialerQuery), this);
+        connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher, request, epoch]() {
+            QDBusPendingReply<QVariantList> reply = *watcher;
+            watcher->deleteLater();
+            if (request != m_dialerRequest || epoch != m_serviceEpoch || !m_available || reply.isError()) return;
+            m_dialerMatches = decodedMaps(reply.value());
+            emit dialerMatchesChanged();
+        });
+    });
+    connect(this, &ServiceClient::phonePeopleChanged, this, [this]() {
+        if (!m_dialerQuery.isEmpty()) findDialerContacts(m_dialerQuery);
+    });
+    connect(&m_cacheTimer, &QTimer::timeout, this, &ServiceClient::saveCache);
+    m_cacheTimer.start(30000);
+    QDBusConnection::sessionBus().connect(QString::fromLatin1(ServiceName),
+        QString::fromLatin1(ObjectPath), QString::fromLatin1(ServiceName),
+        QStringLiteral("DevicesChanged"), this, SLOT(onDevicesChanged()));
     connect(&m_watcher, &QDBusServiceWatcher::serviceOwnerChanged, this,
         [this](const QString &, const QString &, const QString &newOwner) {
+            ++m_serviceEpoch;
+            m_statusLoading = false;
+            m_devicesLoading = false;
             if (newOwner.isEmpty())
                 setOffline();
             else
@@ -42,6 +112,10 @@ ServiceClient::ServiceClient(QObject *parent)
         QString::fromLatin1(ObjectPath), QString::fromLatin1(ServiceName),
         QStringLiteral("SelectedMediaChanged"), this,
         SLOT(onSelectedMediaChanged()));
+    QDBusConnection::sessionBus().connect(QString::fromLatin1(ServiceName),
+        QString::fromLatin1(ObjectPath), QString::fromLatin1(ServiceName),
+        QStringLiteral("PhonePeopleChanged"), this,
+        SLOT(onPhonePeopleChanged()));
     m_invitationTimer.setSingleShot(true);
     connect(&m_invitationTimer, &QTimer::timeout, this, [this]() {
         m_invitation.clear();
@@ -51,6 +125,62 @@ ServiceClient::ServiceClient(QObject *parent)
     m_timer.start(5000);
     refresh();
     refreshStartup();
+}
+
+ServiceClient::~ServiceClient() { saveCache(); }
+
+void ServiceClient::restoreCache()
+{
+    QFile file(m_cachePath);
+    if (!file.open(QIODevice::ReadOnly) || file.size() > 32 * 1024 * 1024) return;
+    const auto data = QJsonDocument::fromJson(file.readAll()).object().toVariantMap();
+    if (data.value(QStringLiteral("version")).toInt() != 1) return;
+    m_deviceInfo = data.value(QStringLiteral("devices")).toList();
+    m_selectedMedia = data.value(QStringLiteral("media")).toList();
+    m_cachedPhoneContacts = data.value(QStringLiteral("contacts")).toList();
+    m_phoneContacts = m_cachedPhoneContacts;
+    m_recentPhoneCalls = data.value(QStringLiteral("calls")).toList();
+    m_notifications = data.value(QStringLiteral("notifications")).toList();
+    m_photos = data.value(QStringLiteral("photos")).toList();
+    m_sharedItems = data.value(QStringLiteral("sharedItems")).toList();
+    setOffline();
+}
+
+void ServiceClient::saveCache()
+{
+    const QVariantMap data{{QStringLiteral("version"), 1}, {QStringLiteral("devices"), m_deviceInfo},
+        {QStringLiteral("media"), m_selectedMedia}, {QStringLiteral("contacts"), m_cachedPhoneContacts},
+        {QStringLiteral("calls"), m_recentPhoneCalls}, {QStringLiteral("notifications"), m_notifications},
+        {QStringLiteral("photos"), m_photos}, {QStringLiteral("sharedItems"), m_sharedItems}};
+    const QByteArray bytes = QJsonDocument(QJsonObject::fromVariantMap(data)).toJson(QJsonDocument::Compact);
+    if (bytes.size() > 32 * 1024 * 1024) return;
+    const QString directory = QFileInfo(m_cachePath).absolutePath();
+    if (!QDir().mkpath(directory)) return;
+    QFile::setPermissions(directory, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+    QSaveFile file(m_cachePath);
+    if (!file.open(QIODevice::WriteOnly)) return;
+    file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    if (file.write(bytes) == bytes.size()) file.commit();
+}
+
+void ServiceClient::onDevicesChanged() { fetchDevices(); }
+
+void ServiceClient::controlPhone(const QString &deviceId, const QString &action, const QString &value)
+{
+    if (!m_available || deviceId.isEmpty()) return;
+    m_phoneControlStatus = QStringLiteral("Waiting for your phone…");
+    emit stateChanged();
+    QDBusInterface service(QString::fromLatin1(ServiceName), QString::fromLatin1(ObjectPath),
+        QString::fromLatin1(ServiceName), QDBusConnection::sessionBus());
+    auto *watcher = new QDBusPendingCallWatcher(
+        service.asyncCall(QStringLiteral("ControlPhone"), deviceId, action, value), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher]() {
+        QDBusPendingReply<QString> reply = *watcher;
+        watcher->deleteLater();
+        m_phoneControlStatus = reply.isError() ? QStringLiteral("Could not reach your phone.") : reply.value();
+        emit stateChanged();
+        fetchDevices();
+    });
 }
 
 bool ServiceClient::available() const { return m_available; }
@@ -71,6 +201,28 @@ QString ServiceClient::transferInbox() const { return m_transferInbox; }
 QString ServiceClient::inboxStatus() const { return m_inboxStatus; }
 QVariantList ServiceClient::photos() const { return m_photos; }
 QVariantList ServiceClient::selectedMedia() const { return m_selectedMedia; }
+QVariantList ServiceClient::phoneContacts() const {
+    if (m_available) return m_phoneContacts;
+    QVariantList result;
+    for (const QVariant &value : m_cachedPhoneContacts) {
+        const auto entry = value.toMap();
+        if (m_contactSearch.isEmpty() || entry.value(QStringLiteral("name")).toString().contains(m_contactSearch, Qt::CaseInsensitive)
+            || entry.value(QStringLiteral("numbers")).toStringList().join(QString()).contains(m_contactSearch)) result.append(value);
+    }
+    return result;
+}
+void ServiceClient::findDialerContacts(const QString &number)
+{
+    ++m_dialerRequest;
+    m_dialerSearchTimer.stop();
+    m_dialerQuery = number.left(80);
+    m_dialerMatches = m_available ? QVariantList() : dialerSuggestions(m_cachedPhoneContacts, m_dialerQuery);
+    emit dialerMatchesChanged();
+    if (m_available && dialerDigits(m_dialerQuery).size() >= 2) m_dialerSearchTimer.start();
+}
+
+bool ServiceClient::phoneContactsHasMore() const { return m_phoneContactsHasMore; }
+QVariantList ServiceClient::recentPhoneCalls() const { return m_recentPhoneCalls; }
 bool ServiceClient::selectedMediaHasMore() const { return m_selectedMediaHasMore; }
 QString ServiceClient::photoPreviewStatus() const { return m_photoPreviewStatus; }
 QString ServiceClient::photoImportStatus() const { return m_photoImportStatus; }
@@ -164,27 +316,21 @@ void ServiceClient::setOffline()
     m_available = false;
     m_state = QStringLiteral("offline");
     m_detail = QStringLiteral("Background service is not running");
-    m_deviceCount = 0;
-    m_devices.replace({});
+    for (QVariant &value : m_deviceInfo) {
+        auto device = value.toMap();
+        device[QStringLiteral("online")] = false;
+        auto state = device.value(QStringLiteral("phoneState")).toMap();
+        state[QStringLiteral("controlsReady")] = false;
+        state[QStringLiteral("pending")] = false;
+        device[QStringLiteral("phoneState")] = state;
+        value = device;
+    }
+    m_deviceCount = m_deviceInfo.size();
+    m_devices.replace(m_deviceInfo);
     m_invitation.clear();
     m_invitationTimer.stop();
     m_pendingPairing.clear();
-    m_sharedItems.clear();
-    m_outgoingShares.clear();
-    m_shareStatus.clear();
-    m_notifications.clear();
-    m_transfers.clear();
-    m_transferInbox.clear();
-    m_inboxStatus.clear();
-    m_photos.clear();
-    m_selectedMedia.clear();
-    m_selectedMediaHasMore = false;
-    m_selectedMediaLoading = false;
-    m_selectedMediaRefreshPending = false;
-    m_photoImportStatus.clear();
-    m_photoPreviewStatus.clear();
-    m_outgoingFiles.clear();
-    m_fileStatus.clear();
+    m_phoneControlStatus.clear();
     emit stateChanged();
     emit pairingChanged();
     emit sharedItemsChanged();
@@ -193,6 +339,7 @@ void ServiceClient::setOffline()
     emit transfersChanged();
     emit photosChanged();
     emit selectedMediaChanged();
+    emit phonePeopleChanged();
     emit outgoingFilesChanged();
 }
 
@@ -209,6 +356,9 @@ void ServiceClient::refresh()
     fetchPhotos();
     if (m_selectedMedia.isEmpty() && !m_selectedMediaLoading)
         loadMoreSelectedMedia();
+    if (m_phoneContacts.isEmpty() && !m_phoneContactsLoading)
+        loadMorePhoneContacts();
+    fetchRecentPhoneCalls();
     fetchOutgoingFiles();
 }
 
@@ -223,8 +373,9 @@ void ServiceClient::fetchOutgoingFiles()
     connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher]() {
         QDBusPendingReply<QVariantList> reply = *watcher;
         watcher->deleteLater();
-        if (!reply.isError() && m_outgoingFiles != reply.value()) {
-            m_outgoingFiles = reply.value();
+        const QVariantList items = decodedMaps(reply.value());
+        if (!reply.isError() && m_outgoingFiles != items) {
+            m_outgoingFiles = items;
             emit outgoingFilesChanged();
         }
     });
@@ -329,8 +480,9 @@ void ServiceClient::fetchPhotos()
     connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher]() {
         QDBusPendingReply<QVariantList> reply = *watcher;
         watcher->deleteLater();
-        if (!reply.isError() && m_photos != reply.value()) {
-            m_photos = reply.value();
+        const QVariantList items = decodedMaps(reply.value());
+        if (!reply.isError() && m_photos != items) {
+            m_photos = items;
             emit photosChanged();
         }
     });
@@ -338,19 +490,112 @@ void ServiceClient::fetchPhotos()
 
 void ServiceClient::refreshSelectedMedia()
 {
+    if (!m_available) return;
     if (m_selectedMediaLoading) {
         m_selectedMediaRefreshPending = true;
         return;
     }
-    m_selectedMedia.clear();
-    m_selectedMediaHasMore = false;
-    emit selectedMediaChanged();
+    m_selectedMediaReplacing = true;
+    m_selectedMediaRefreshTarget = std::max(50, int(m_selectedMedia.size()));
+    m_selectedMediaRefreshBuffer.clear();
     loadMoreSelectedMedia();
 }
 
 void ServiceClient::onSelectedMediaChanged()
 {
-    refreshSelectedMedia();
+    if (!m_galleryRefreshTimer.isActive()) m_galleryRefreshTimer.start();
+}
+
+void ServiceClient::onPhonePeopleChanged()
+{
+    refreshPhonePeople();
+}
+
+void ServiceClient::searchPhoneContacts(const QString &search)
+{
+    const QString value = search.trimmed().left(100);
+    if (m_contactSearch == value) return;
+    m_contactSearch = value;
+    refreshPhonePeople();
+}
+
+void ServiceClient::refreshPhonePeople()
+{
+    if (!m_available) { emit phonePeopleChanged(); return; }
+    fetchRecentPhoneCalls();
+    if (m_phoneContactsLoading) {
+        m_phoneContactsRefreshPending = true;
+        return;
+    }
+    m_phoneContactsReplacing = true;
+    m_phoneContactsRefreshTarget = m_contactSearch == m_loadedContactSearch ? std::max(100, int(m_phoneContacts.size())) : 100;
+    m_phoneContactsRefreshBuffer.clear();
+    loadMorePhoneContacts();
+}
+
+void ServiceClient::loadMorePhoneContacts()
+{
+    if (!m_available || m_phoneContactsLoading) return;
+    m_phoneContactsLoading = true;
+    const bool replacing = m_phoneContactsReplacing;
+    const int offset = replacing ? m_phoneContactsRefreshBuffer.size() : m_phoneContacts.size();
+    const QString search = m_contactSearch;
+    QDBusInterface service(QString::fromLatin1(ServiceName), QString::fromLatin1(ObjectPath),
+        QString::fromLatin1(ServiceName), QDBusConnection::sessionBus());
+    auto *watcher = new QDBusPendingCallWatcher(service.asyncCall(
+        QStringLiteral("PhoneContactsPage"), offset, 100, search), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this,
+        [this, watcher, offset, search, replacing]() {
+            QDBusPendingReply<QVariantList> reply = *watcher;
+            watcher->deleteLater();
+            m_phoneContactsLoading = false;
+            if (m_phoneContactsRefreshPending || search != m_contactSearch) {
+                m_phoneContactsRefreshPending = false;
+                refreshPhonePeople();
+                return;
+            }
+            if (!m_available || reply.isError() || (!replacing && offset != m_phoneContacts.size()))
+                return;
+            const auto items = decodedMaps(reply.value());
+            const bool more = items.size() == 100;
+            bool changed = false;
+            if (replacing) {
+                m_phoneContactsRefreshBuffer.append(items);
+                if (more && m_phoneContactsRefreshBuffer.size() < m_phoneContactsRefreshTarget) {
+                    loadMorePhoneContacts(); return;
+                }
+                changed = m_phoneContacts != m_phoneContactsRefreshBuffer || m_phoneContactsHasMore != more;
+                m_phoneContacts = m_phoneContactsRefreshBuffer;
+                m_phoneContactsRefreshBuffer.clear();
+                m_loadedContactSearch = search;
+                m_phoneContactsReplacing = false;
+            } else {
+                changed = !items.isEmpty() || m_phoneContactsHasMore != more;
+                m_phoneContacts.append(items);
+            }
+            if (search.isEmpty()) m_cachedPhoneContacts = m_phoneContacts;
+            m_phoneContactsHasMore = more;
+            if (changed) emit phonePeopleChanged();
+        });
+}
+
+void ServiceClient::fetchRecentPhoneCalls()
+{
+    if (!m_available) return;
+    QDBusInterface service(QString::fromLatin1(ServiceName), QString::fromLatin1(ObjectPath),
+        QString::fromLatin1(ServiceName), QDBusConnection::sessionBus());
+    auto *watcher = new QDBusPendingCallWatcher(
+        service.asyncCall(QStringLiteral("RecentPhoneCalls")), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this,
+        [this, watcher]() {
+            QDBusPendingReply<QVariantList> reply = *watcher;
+            watcher->deleteLater();
+            const QVariantList items = decodedMaps(reply.value());
+            if (!reply.isError() && m_recentPhoneCalls != items) {
+                m_recentPhoneCalls = items;
+                emit phonePeopleChanged();
+            }
+        });
 }
 
 void ServiceClient::clearSelectedMedia()
@@ -368,6 +613,109 @@ void ServiceClient::clearSelectedMedia()
             if (!reply.isError() && reply.value())
                 refreshSelectedMedia();
         });
+}
+
+void ServiceClient::syncPhone(const QString &deviceId)
+{
+    refresh();
+    if (!m_available || deviceId.isEmpty()) {
+        m_syncStatus = QStringLiteral("Open LinkDeck on your phone to reconnect."); emit stateChanged(); return;
+    }
+    m_syncDevice = deviceId;
+    m_syncDeadline = QDateTime::currentMSecsSinceEpoch() + 120000;
+    for (const auto &item : m_deviceInfo) {
+        const auto device = item.toMap();
+        if (device.value(QStringLiteral("id")).toString() == deviceId) m_syncVersion = device.value(QStringLiteral("phoneState")).toMap().value(QStringLiteral("syncVersion")).toString();
+    }
+    m_syncStatus = QStringLiteral("Requesting a fresh sync…"); emit stateChanged();
+    QDBusInterface service(QString::fromLatin1(ServiceName), QString::fromLatin1(ObjectPath), QString::fromLatin1(ServiceName), QDBusConnection::sessionBus());
+    auto *watcher = new QDBusPendingCallWatcher(service.asyncCall(QStringLiteral("RequestPhoneSync"), deviceId), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher]() {
+        QDBusPendingReply<QString> reply = *watcher; watcher->deleteLater();
+        if (reply.isError() || !reply.value().isEmpty()) m_syncDevice.clear();
+        m_syncStatus = reply.isError() ? QStringLiteral("Could not reach your phone. Open LinkDeck there and try again.")
+            : reply.value().isEmpty() ? QStringLiteral("Sync requested. Your phone will update shortly.") : reply.value();
+        emit stateChanged();
+    });
+}
+
+void ServiceClient::invokeNotificationAction(const QString &deviceId, const QString &sourceKey,
+    const QString &actionId, const QString &text)
+{
+    if (!m_available || text.size() > 2000) return;
+    m_notificationActionKey = deviceId + QLatin1Char('/') + sourceKey;
+    m_notificationActionStatus = QStringLiteral("Sending to phone…"); emit notificationsChanged();
+    const auto key = m_notificationActionKey;
+    QDBusInterface service(QString::fromLatin1(ServiceName), QString::fromLatin1(ObjectPath), QString::fromLatin1(ServiceName), QDBusConnection::sessionBus());
+    auto *watcher = new QDBusPendingCallWatcher(service.asyncCall(QStringLiteral("InvokeNotificationAction"), deviceId, sourceKey, actionId, text), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher, key]() {
+        QDBusPendingReply<QString> reply = *watcher; watcher->deleteLater();
+        if (m_notificationActionKey != key) return;
+        m_notificationActionStatus = reply.isError() ? QStringLiteral("Could not reach your phone. Check the notification before trying again.")
+            : reply.value().isEmpty() ? QStringLiteral("Sent to phone") : reply.value();
+        emit notificationsChanged();
+    });
+}
+
+void ServiceClient::openPhonePhoto(const QString &deviceId, const QString &assetId)
+{
+    if (deviceId.isEmpty() || assetId.isEmpty()) return;
+    ++m_openPhotoRequest;
+    m_openPhotoDevice = deviceId; m_openPhotoAsset = assetId;
+    m_photoRequested = false; m_photoFileLoading = false;
+    m_openPhotoDeadline = QDateTime::currentMSecsSinceEpoch() + 300000;
+    m_photoImportStatus = QStringLiteral("Opening original in your image viewer…");
+    emit selectedMediaChanged(); m_photoOpenTimer.start(); checkPhotoFile();
+}
+
+void ServiceClient::finishPhotoOpen(const QString &status)
+{
+    ++m_openPhotoRequest;
+    m_openPhotoAsset.clear(); m_openPhotoDevice.clear(); m_photoFileLoading = false;
+    m_photoOpenTimer.stop(); m_photoImportStatus = status; emit selectedMediaChanged();
+}
+
+void ServiceClient::cancelPhotoOpen() { finishPhotoOpen({}); }
+
+void ServiceClient::checkPhotoFile()
+{
+    if (m_openPhotoAsset.isEmpty() || m_photoFileLoading) return;
+    if (!m_available) { finishPhotoOpen(QStringLiteral("The desktop connection is unavailable. Try again when connected.")); return; }
+    if (QDateTime::currentMSecsSinceEpoch() > m_openPhotoDeadline) { finishPhotoOpen(QStringLiteral("The photo is taking longer than expected. Try opening it again.")); return; }
+    m_photoFileLoading = true;
+    const auto generation = m_openPhotoRequest;
+    QDBusInterface service(QString::fromLatin1(ServiceName), QString::fromLatin1(ObjectPath), QString::fromLatin1(ServiceName), QDBusConnection::sessionBus());
+    auto *watcher = new QDBusPendingCallWatcher(service.asyncCall(QStringLiteral("PhotoFile"), m_openPhotoDevice, m_openPhotoAsset), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher, generation]() {
+        QDBusPendingReply<QVariantMap> reply = *watcher; watcher->deleteLater();
+        if (generation != m_openPhotoRequest) return;
+        m_photoFileLoading = false;
+        if (reply.isError()) { finishPhotoOpen(QStringLiteral("Could not open this photo. Try again when connected.")); return; }
+        const auto result = decodedMap(reply.value());
+        const QString path = result.value(QStringLiteral("path")).toString();
+        if (!path.isEmpty()) {
+            const bool opened = QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+            finishPhotoOpen(opened ? QString() : QStringLiteral("No image viewer could open this file.")); return;
+        }
+        if (!m_photoRequested) {
+            bool online = false;
+            for (const auto &value : m_deviceInfo) {
+                const auto device = value.toMap();
+                if (device.value(QStringLiteral("id")).toString() == m_openPhotoDevice) online = device.value(QStringLiteral("online")).toBool();
+            }
+            if (!online) { finishPhotoOpen(QStringLiteral("Connect your phone to open the original photo.")); return; }
+            m_photoRequested = true;
+            m_photoImportStatus = QStringLiteral("Getting the original from your phone…"); emit selectedMediaChanged();
+            QDBusInterface service(QString::fromLatin1(ServiceName), QString::fromLatin1(ObjectPath), QString::fromLatin1(ServiceName), QDBusConnection::sessionBus());
+            auto *request = new QDBusPendingCallWatcher(service.asyncCall(QStringLiteral("QueueSelectedMediaImport"), m_openPhotoDevice, m_openPhotoAsset), this);
+            connect(request, &QDBusPendingCallWatcher::finished, this, [this, request, generation]() {
+                QDBusPendingReply<QString> queued = *request; request->deleteLater();
+                if (generation == m_openPhotoRequest && (queued.isError() || queued.value().isEmpty())) finishPhotoOpen(QStringLiteral("Could not request this photo. Check photo access on your phone."));
+            });
+        } else if (result.value(QStringLiteral("state")) == QLatin1String("failed")) {
+            finishPhotoOpen(QStringLiteral("This photo could not be read. Check photo access on your phone."));
+        }
+    });
 }
 
 void ServiceClient::queueSelectedMediaImport(const QString &deviceId,
@@ -418,16 +766,17 @@ void ServiceClient::queueSelectedMediaPreview(const QString &deviceId,
 
 void ServiceClient::loadMoreSelectedMedia()
 {
-    if (!m_available || m_selectedMediaLoading || m_selectedMedia.size() >= 500)
+    if (!m_available || m_selectedMediaLoading)
         return;
     m_selectedMediaLoading = true;
-    const int offset = m_selectedMedia.size();
+    const bool replacing = m_selectedMediaReplacing;
+    const int offset = replacing ? m_selectedMediaRefreshBuffer.size() : m_selectedMedia.size();
     QDBusInterface service(QString::fromLatin1(ServiceName), QString::fromLatin1(ObjectPath),
         QString::fromLatin1(ServiceName), QDBusConnection::sessionBus());
     auto *watcher = new QDBusPendingCallWatcher(service.asyncCall(
         QStringLiteral("SelectedMediaPage"), offset, 50), this);
     connect(watcher, &QDBusPendingCallWatcher::finished, this,
-        [this, watcher, offset]() {
+        [this, watcher, offset, replacing]() {
             QDBusPendingReply<QVariantList> reply = *watcher;
             watcher->deleteLater();
             m_selectedMediaLoading = false;
@@ -438,12 +787,26 @@ void ServiceClient::loadMoreSelectedMedia()
             }
             if (!m_available)
                 return;
-            if (reply.isError() || offset != m_selectedMedia.size())
+            if (reply.isError() || (!replacing && offset != m_selectedMedia.size()))
                 return;
-            m_selectedMedia.append(reply.value());
-            m_selectedMediaHasMore = reply.value().size() == 50
-                && m_selectedMedia.size() < 500;
-            emit selectedMediaChanged();
+            const auto items = decodedMaps(reply.value());
+            const bool more = items.size() == 50;
+            if (replacing) {
+                m_selectedMediaRefreshBuffer.append(items);
+                if (more && m_selectedMediaRefreshBuffer.size() < m_selectedMediaRefreshTarget) {
+                    loadMoreSelectedMedia(); return;
+                }
+                const bool changed = m_selectedMedia != m_selectedMediaRefreshBuffer || m_selectedMediaHasMore != more;
+                m_selectedMedia = m_selectedMediaRefreshBuffer;
+                m_selectedMediaRefreshBuffer.clear();
+                m_selectedMediaReplacing = false;
+                m_selectedMediaHasMore = more;
+                if (changed) emit selectedMediaChanged();
+            } else {
+                m_selectedMedia.append(items);
+                m_selectedMediaHasMore = more;
+                emit selectedMediaChanged();
+            }
         });
 }
 
@@ -458,8 +821,9 @@ void ServiceClient::fetchOutgoingShares()
     connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher]() {
         QDBusPendingReply<QVariantList> reply = *watcher;
         watcher->deleteLater();
-        if (!reply.isError() && m_outgoingShares != reply.value()) {
-            m_outgoingShares = reply.value();
+        const QVariantList items = decodedMaps(reply.value());
+        if (!reply.isError() && m_outgoingShares != items) {
+            m_outgoingShares = items;
             emit outgoingSharesChanged();
         }
     });
@@ -510,8 +874,9 @@ void ServiceClient::fetchTransfers()
         [this, transfersWatcher]() {
             QDBusPendingReply<QVariantList> reply = *transfersWatcher;
             transfersWatcher->deleteLater();
-            if (!reply.isError() && m_transfers != reply.value()) {
-                m_transfers = reply.value();
+            const QVariantList items = decodedMaps(reply.value());
+            if (!reply.isError() && m_transfers != items) {
+                m_transfers = items;
                 emit transfersChanged();
             }
         });
@@ -644,8 +1009,9 @@ void ServiceClient::fetchNotifications()
     connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher]() {
         QDBusPendingReply<QVariantList> reply = *watcher;
         watcher->deleteLater();
-        if (!reply.isError() && m_notifications != reply.value()) {
-            m_notifications = reply.value();
+        const QVariantList items = decodedMaps(reply.value());
+        if (!reply.isError() && m_notifications != items) {
+            m_notifications = items;
             emit notificationsChanged();
         }
     });
@@ -665,6 +1031,19 @@ void ServiceClient::clearNotifications()
     });
 }
 
+void ServiceClient::dismissNotification(const QString &deviceId, const QString &sourceKey)
+{
+    if (!m_available) return;
+    QDBusInterface service(QString::fromLatin1(ServiceName), QString::fromLatin1(ObjectPath),
+        QString::fromLatin1(ServiceName), QDBusConnection::sessionBus());
+    auto *watcher = new QDBusPendingCallWatcher(service.asyncCall(
+        QStringLiteral("DismissNotification"), deviceId, sourceKey), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher]() {
+        watcher->deleteLater();
+        fetchNotifications();
+    });
+}
+
 void ServiceClient::fetchSharedItems()
 {
     if (!m_available)
@@ -676,8 +1055,9 @@ void ServiceClient::fetchSharedItems()
     connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher]() {
         QDBusPendingReply<QVariantList> reply = *watcher;
         watcher->deleteLater();
-        if (!reply.isError() && m_sharedItems != reply.value()) {
-            m_sharedItems = reply.value();
+        const QVariantList items = decodedMaps(reply.value());
+        if (!reply.isError() && m_sharedItems != items) {
+            m_sharedItems = items;
             emit sharedItemsChanged();
         }
     });
@@ -788,35 +1168,101 @@ void ServiceClient::clearInvitation()
 
 void ServiceClient::fetchStatus()
 {
+    if (m_statusLoading) return;
+    m_statusLoading = true;
+    const quint64 epoch = m_serviceEpoch;
     QDBusInterface service(QString::fromLatin1(ServiceName), QString::fromLatin1(ObjectPath),
         QString::fromLatin1(ServiceName), QDBusConnection::sessionBus());
+    service.setTimeout(3000);
     auto *watcher = new QDBusPendingCallWatcher(service.asyncCall(QStringLiteral("Status")), this);
-    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher]() {
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher, epoch]() {
         QDBusPendingReply<QVariantMap> reply = *watcher;
         watcher->deleteLater();
+        if (epoch != m_serviceEpoch) return;
+        m_statusLoading = false;
         if (reply.isError()) {
             setOffline();
             return;
         }
         const QVariantMap status = reply.value();
+        const bool recovered = !m_available;
         m_available = true;
         m_state = status.value(QStringLiteral("state")).toString();
         m_detail = status.value(QStringLiteral("detail")).toString();
-        m_deviceCount = status.value(QStringLiteral("deviceCount")).toInt();
+        if (recovered) {
+            refreshSelectedMedia();
+            refreshPhonePeople();
+            QTimer::singleShot(0, this, &ServiceClient::refresh);
+        }
         emit stateChanged();
     });
 }
 
 void ServiceClient::fetchDevices()
 {
+    if (m_devicesLoading) return;
+    m_devicesLoading = true;
+    const quint64 epoch = m_serviceEpoch;
     QDBusInterface service(QString::fromLatin1(ServiceName), QString::fromLatin1(ObjectPath),
         QString::fromLatin1(ServiceName), QDBusConnection::sessionBus());
+    service.setTimeout(3000);
     auto *watcher = new QDBusPendingCallWatcher(service.asyncCall(QStringLiteral("Devices")), this);
-    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher]() {
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher, epoch]() {
         QDBusPendingReply<QVariantList> reply = *watcher;
         watcher->deleteLater();
-        if (!reply.isError())
-            m_devices.replace(reply.value());
+        if (epoch != m_serviceEpoch) return;
+        m_devicesLoading = false;
+        if (!reply.isError()) {
+            const QVariantList devices = decodedMaps(reply.value());
+            QSet<QString> retained;
+            for (const QVariant &value : devices) retained.insert(value.toMap().value(QStringLiteral("id")).toString());
+            QSet<QString> removed;
+            for (const QVariant &value : m_deviceInfo) {
+                const auto id = value.toMap().value(QStringLiteral("id")).toString();
+                if (!retained.contains(id)) removed.insert(id);
+            }
+            m_deviceInfo = devices;
+            for (const auto &value : devices) {
+                const auto device = value.toMap();
+                const auto id = device.value(QStringLiteral("id")).toString();
+                const auto state = device.value(QStringLiteral("phoneState")).toMap();
+                if (id == m_syncDevice) {
+                    const auto version = state.value(QStringLiteral("syncVersion")).toString();
+                    if (device.value(QStringLiteral("online")).toBool() && state.value(QStringLiteral("syncing")).toBool()) {
+                        m_syncDeadline = QDateTime::currentMSecsSinceEpoch() + 120000;
+                        m_syncStatus = QStringLiteral("Syncing your phone…");
+                    }
+                    if (!version.isEmpty() && version != m_syncVersion && !state.value(QStringLiteral("syncing")).toBool()) {
+                        m_syncStatus = state.value(QStringLiteral("syncError")).toString();
+                        if (m_syncStatus.isEmpty()) m_syncStatus = QStringLiteral("Up to date");
+                        m_syncDevice.clear();
+                    } else if (QDateTime::currentMSecsSinceEpoch() > m_syncDeadline) {
+                        m_syncStatus = QStringLiteral("Your phone hasn't finished syncing. Check LinkDeck on your phone.");
+                        m_syncDevice.clear();
+                    }
+                }
+                if (m_notificationActionKey.startsWith(id + QLatin1Char('/')) && m_notificationActionStatus == QLatin1String("Sent to phone") && !state.value(QStringLiteral("pending")).toBool()) {
+                    m_notificationActionStatus = state.value(QStringLiteral("controlError")).toString();
+                    if (m_notificationActionStatus.isEmpty()) m_notificationActionStatus = QStringLiteral("Action completed");
+                    emit notificationsChanged();
+                }
+            }
+            if (!removed.isEmpty()) {
+                const auto prune = [&removed](QVariantList &items) {
+                    items.erase(std::remove_if(items.begin(), items.end(), [&removed](const QVariant &item) {
+                        return removed.contains(item.toMap().value(QStringLiteral("deviceId")).toString());
+                    }), items.end());
+                };
+                prune(m_selectedMedia); prune(m_phoneContacts); prune(m_cachedPhoneContacts);
+                prune(m_recentPhoneCalls); prune(m_notifications); prune(m_photos); prune(m_sharedItems);
+                emit selectedMediaChanged(); emit phonePeopleChanged(); emit notificationsChanged();
+                emit photosChanged(); emit sharedItemsChanged();
+                saveCache();
+            }
+            m_deviceCount = m_deviceInfo.size();
+            m_devices.replace(m_deviceInfo);
+            emit stateChanged();
+        }
     });
 }
 
@@ -831,6 +1277,8 @@ void ServiceClient::revokeDevice(const QString &id)
     connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher]() {
         watcher->deleteLater();
         refresh();
+        refreshPhonePeople();
+        refreshSelectedMedia();
     });
 }
 

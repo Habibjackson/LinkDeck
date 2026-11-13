@@ -32,6 +32,11 @@ import javax.net.ssl.X509TrustManager
 
 /** Blocking local-network TLS exchange; invoke only from a worker thread. */
 class PairingClient {
+    private val serverCapabilities = java.util.Collections.synchronizedMap(
+        java.util.WeakHashMap<SSLSocket, Set<String>>())
+    fun supportsPhoneControls(socket: SSLSocket): Boolean =
+        serverCapabilities[socket]?.contains("phone.controls") == true
+
     data class DesktopShare(val id: String, val kind: String, val text: String)
     data class DesktopFile(val id: String, val fileName: String,
         val size: Long, val sha256: String)
@@ -80,14 +85,20 @@ class PairingClient {
         item: SelectedMediaCatalog.Item, thumbnailJpeg: ByteArray) {
         require(thumbnailJpeg.size <= 32768)
         openSession(desktop).use { socket ->
-            request(socket, "media.catalog.upsert", JSONObject()
-                .put("assetId", item.id)
-                .put("fileName", item.fileName)
-                .put("mime", item.mime)
-                .put("size", item.size)
-                .put("captureDate", item.captureDate)
-                .put("thumbnailJpeg", Base64.getEncoder().encodeToString(thumbnailJpeg)))
+            uploadSelectedMedia(socket, item, thumbnailJpeg)
         }
+    }
+
+    fun uploadSelectedMedia(socket: SSLSocket,
+        item: SelectedMediaCatalog.Item, thumbnailJpeg: ByteArray) {
+        require(thumbnailJpeg.size <= 32768)
+        request(socket, "media.catalog.upsert", JSONObject()
+            .put("assetId", item.id)
+            .put("fileName", item.fileName)
+            .put("mime", item.mime)
+            .put("size", item.size)
+            .put("captureDate", item.captureDate)
+            .put("thumbnailJpeg", Base64.getEncoder().encodeToString(thumbnailJpeg)))
     }
 
     fun clearSelectedMedia(desktop: TrustedDesktop) {
@@ -96,6 +107,55 @@ class PairingClient {
 
     fun clearSelectedMedia(socket: SSLSocket) {
         request(socket, "media.catalog.clear", JSONObject())
+    }
+
+    fun beginMediaSnapshot(socket: SSLSocket): String =
+        request(socket, "media.catalog.begin", JSONObject()).body.getString("snapshotId")
+
+    fun endMediaSnapshot(socket: SSLSocket, snapshotId: String) {
+        request(socket, "media.catalog.end", JSONObject().put("snapshotId", snapshotId))
+    }
+
+    fun syncContacts(socket: SSLSocket, contacts: List<PhonePeople.Contact>,
+        stillAllowed: () -> Boolean) {
+        val snapshotId = request(socket, "people.contacts.begin", JSONObject())
+            .body.getString("snapshotId")
+        var entries = JSONArray()
+        var batchBytes = 0
+        fun flush() {
+            if (entries.length() == 0) return
+            check(stillAllowed()) { "Contact access ended during sync" }
+            request(socket, "people.contacts.batch", JSONObject()
+                .put("snapshotId", snapshotId).put("items", entries))
+            entries = JSONArray()
+            batchBytes = 0
+        }
+        for (contact in contacts) {
+            val item = JSONObject().put("id", contact.id).put("name", contact.name)
+                .put("numbers", JSONArray(contact.numbers))
+                .put("photoPng", Base64.getEncoder().encodeToString(contact.photoPng))
+            val bytes = item.toString().toByteArray(Charsets.UTF_8).size
+            // Control frames are capped at 64 KiB, including envelope overhead.
+            if (entries.length() >= 10 || batchBytes + bytes > 50000) flush()
+            entries.put(item)
+            batchBytes += bytes + 1
+        }
+        flush()
+        check(stillAllowed()) { "Contact access ended during sync" }
+        request(socket, "people.contacts.end", JSONObject().put("snapshotId", snapshotId))
+    }
+
+    fun clearContacts(socket: SSLSocket) {
+        request(socket, "people.contacts.clear", JSONObject())
+    }
+
+    fun syncRecentCalls(socket: SSLSocket, calls: List<PhonePeople.RecentCall>) {
+        val entries = JSONArray()
+        for (call in calls.take(50)) entries.put(JSONObject()
+            .put("id", call.id).put("name", call.name)
+            .put("number", call.number).put("type", call.type)
+            .put("atMs", call.atMs))
+        request(socket, "people.calls.replace", JSONObject().put("items", entries))
     }
 
     fun fetchDesktopFiles(desktop: TrustedDesktop): List<DesktopFile> {
@@ -476,16 +536,23 @@ class PairingClient {
         openSession(desktop).use { ping(it) }
     }
 
-    fun openSession(desktop: TrustedDesktop): SSLSocket {
+    fun openSession(desktop: TrustedDesktop, controls: Boolean = false): SSLSocket {
         val socket = connect(desktop.host, desktop.port, desktop.certificateSha256)
         try {
             socket.soTimeout = 10_000
-            sendHello(socket, desktop.deviceId)
+            sendHello(socket, desktop.deviceId, controls)
             return socket
         } catch (failure: Exception) {
             socket.close()
             throw failure
         }
+    }
+
+    fun phoneStatus(socket: SSLSocket, status: JSONObject): JSONArray =
+        request(socket, "phone.status", status).body.getJSONArray("commands")
+
+    fun phoneControlResult(socket: SSLSocket, id: String, error: String) {
+        request(socket, "phone.control.result", JSONObject().put("id", id).put("error", error))
     }
 
     fun ping(socket: SSLSocket) {
@@ -545,6 +612,8 @@ class PairingClient {
             .put("app", notification.app)
             .put("title", notification.title)
             .put("body", notification.body)
+            .put("appIconPng", notification.appIconPng)
+            .put("actions", notification.actions)
             .put("postedAtMs", notification.postedAtMs), id)
     }
 
@@ -561,19 +630,22 @@ class PairingClient {
         return reply
     }
 
-    private fun sendHello(socket: SSLSocket, deviceId: String) {
+    private fun sendHello(socket: SSLSocket, deviceId: String, controls: Boolean = false) {
         send(socket, EnvelopeCodec.Envelope(
             kind = "hello", id = UUID.randomUUID().toString(),
             body = JSONObject().put("deviceId", deviceId)
                 .put("capabilities", JSONArray().put("share.text")
                     .put("notifications.forward").put("transfer.send")
                     .put("share.receive").put("transfer.receive")
-                    .put("media.selected").put("media.preview")),
+                    .put("media.selected").put("media.preview")
+                    .put("people.contacts").put("people.calls").apply { if (controls) { put("phone.controls"); put("phone.sync"); put("notifications.actions") } }),
         ))
         val reply = read(socket)
         require(reply.kind == "hello" && reply.body.getString("deviceId") == deviceId) {
             "Desktop did not confirm the paired identity"
         }
+        val capabilities = reply.body.optJSONArray("capabilities") ?: JSONArray()
+        serverCapabilities[socket] = (0 until capabilities.length()).map { capabilities.optString(it) }.toSet()
     }
 
     private fun connect(host: String, port: Int, fingerprint: String): SSLSocket {
@@ -584,6 +656,7 @@ class PairingClient {
         try {
             plain.connect(InetSocketAddress(host, port), 5_000)
             plain.soTimeout = 10_000
+            plain.tcpNoDelay = true
             val socket = context.socketFactory.createSocket(plain, host, port, true) as SSLSocket
             socket.enabledProtocols = arrayOf("TLSv1.3")
             socket.startHandshake()

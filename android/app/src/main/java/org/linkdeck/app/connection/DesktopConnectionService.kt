@@ -12,12 +12,20 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
+import android.database.ContentObserver
+import android.provider.MediaStore
+import android.provider.ContactsContract
+import android.provider.CallLog
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 import android.util.Log
 import org.linkdeck.app.MainActivity
 import org.linkdeck.app.discovery.DesktopDiscovery
 import org.linkdeck.app.notifications.NotificationBridge
 import org.linkdeck.app.notifications.NotificationEvent
 import org.linkdeck.app.pairing.PairingClient
+import org.linkdeck.app.pairing.PhoneMediaLibrary
+import org.linkdeck.app.pairing.PhonePeople
 import org.linkdeck.app.pairing.SelectedMediaCatalog
 import org.linkdeck.app.pairing.TrustedDesktop
 import org.linkdeck.app.pairing.TrustedDesktopStore
@@ -31,15 +39,40 @@ import javax.net.ssl.SSLSocket
 /** User-visible connected-device service. The OS may still stop it on some phones. */
 class DesktopConnectionService : Service() {
     private val running = AtomicBoolean(false)
+    private val phoneControls by lazy { PhoneControls(this) }
     private val worker = Executors.newSingleThreadExecutor()
     private val importWorker = Executors.newSingleThreadExecutor()
+    private val syncWorker = Executors.newSingleThreadExecutor()
+    private val controlWorker = Executors.newSingleThreadExecutor()
+    private val connectionGeneration = AtomicInteger()
+    @Volatile private var controlSocket: SSLSocket? = null
+    @Volatile private var syncError = ""
+    @Volatile private var syncVersion = ""
+    private val changesHandler = Handler(Looper.getMainLooper())
+    private val syncChanges = Runnable {
+        if (running.get()) TrustedDesktopStore(this).current()?.let { schedulePhoneDataSync(it, false) }
+    }
+    private val changes = object : ContentObserver(changesHandler) {
+        override fun onChange(selfChange: Boolean) {
+            changesHandler.removeCallbacks(syncChanges)
+            changesHandler.postDelayed(syncChanges, 1500)
+        }
+    }
     private val activeMediaRequests = ConcurrentHashMap.newKeySet<String>()
+    private val syncActive = AtomicBoolean(false)
+    private val syncRequested = AtomicBoolean(false)
+    private val forceMediaSync = AtomicBoolean(false)
+    private var lastMediaToken: String? = null
     @Volatile private var socket: SSLSocket? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
+        for (uri in listOf(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+            ContactsContract.Contacts.CONTENT_URI, CallLog.Calls.CONTENT_URI)) {
+            runCatching { contentResolver.registerContentObserver(uri, true, changes) }
+        }
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel(
             CHANNEL, "LinkDeck connection", NotificationManager.IMPORTANCE_LOW,
@@ -49,6 +82,12 @@ class DesktopConnectionService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP_RING) {
+            phoneControls.stopRinging()
+            if (!running.get()) { stopSelf(); return START_NOT_STICKY }
+            updateNotification("Connected to desktop")
+            return START_STICKY
+        }
         if (intent?.action == ACTION_STOP) {
             TrustedDesktopStore(this).setAutoConnectEnabled(false)
             stopSelf()
@@ -60,6 +99,9 @@ class DesktopConnectionService : Service() {
                 return START_NOT_STICKY
             }
             socket?.close()
+        }
+        if (intent?.action == ACTION_SYNC && running.get()) {
+            TrustedDesktopStore(this).current()?.let(::schedulePhoneDataSync)
         }
         if (running.compareAndSet(false, true))
             worker.execute(::connectionLoop)
@@ -79,6 +121,9 @@ class DesktopConnectionService : Service() {
             try {
                 connectWithRediscovery(client, store, desktop).use { connected ->
                     socket = connected
+                    val generation = connectionGeneration.incrementAndGet()
+                    controlWorker.execute { controlLoop(store.current() ?: desktop, generation) }
+                    val activeDesktop = store.current() ?: desktop
                     delaySeconds = 2
                     updateNotification("Connected to desktop")
                     synchronized(SelectedMediaCatalog.syncLock) {
@@ -91,22 +136,33 @@ class DesktopConnectionService : Service() {
                     NotificationBridge.captureSnapshot()?.let {
                         client.sendNotificationSnapshot(connected, it)
                     }
+                    schedulePhoneDataSync(activeDesktop)
                     var lastImportPoll = 0L
+                    var lastControlPoll = 0L
+                    var lastDataSync = SystemClock.elapsedRealtime()
                     while (running.get()) {
-                        val event = NotificationBridge.poll(20)
+                        val event = NotificationBridge.poll(1)
                         connected.soTimeout = 10_000
                         when (event) {
                             NotificationEvent.Resync -> NotificationBridge.captureSnapshot()?.let {
                                 client.sendNotificationSnapshot(connected, it)
                             }
-                            null -> client.ping(connected)
+                            null -> Unit
                             else -> client.sendNotificationEvent(connected, event)
                         }
                         val now = SystemClock.elapsedRealtime()
-                        if (now - lastImportPoll >= 20_000) {
-                            scheduleSelectedMediaImports(client, connected, desktop)
-                            scheduleSelectedMediaPreviews(client, connected, desktop)
+                        if (now - lastControlPoll >= 20_000) {
+                            client.ping(connected)
+                            lastControlPoll = now
+                        }
+                        if (now - lastImportPoll >= 1_000) {
+                            scheduleSelectedMediaImports(client, connected, activeDesktop)
+                            scheduleSelectedMediaPreviews(client, connected, activeDesktop)
                             lastImportPoll = now
+                        }
+                        if (now - lastDataSync >= 120_000) {
+                            if (!syncActive.get()) schedulePhoneDataSync(activeDesktop, false)
+                            lastDataSync = now
                         }
                     }
                 }
@@ -118,6 +174,8 @@ class DesktopConnectionService : Service() {
                     updateNotification("Reconnecting to desktop")
                 }
             } finally {
+                connectionGeneration.incrementAndGet()
+                runCatching { controlSocket?.close() }
                 socket = null
             }
             if (!running.get()) break
@@ -126,7 +184,110 @@ class DesktopConnectionService : Service() {
             } catch (_: InterruptedException) {
                 break
             }
-            delaySeconds = (delaySeconds * 2).coerceAtMost(30)
+            delaySeconds = (delaySeconds * 2).coerceAtMost(8)
+        }
+    }
+
+    // Keep presence and user commands responsive while notifications or photos sync.
+    private fun controlLoop(desktop: TrustedDesktop, generation: Int) {
+        val client = PairingClient()
+        while (running.get() && connectionGeneration.get() == generation) {
+            try {
+                client.openSession(desktop, controls = true).use { connected ->
+                    controlSocket = connected
+                    while (running.get() && connectionGeneration.get() == generation) {
+                        connected.soTimeout = 10_000
+                        val status = phoneControls.status().put("syncing", syncActive.get())
+                            .put("syncError", syncError).put("syncVersion", syncVersion)
+                        val commands = client.phoneStatus(connected, status)
+                        for (index in 0 until commands.length()) {
+                            val command = commands.getJSONObject(index)
+                            val error = when (command.getString("action")) {
+                                "sync" -> { schedulePhoneDataSync(desktop, false); NotificationBridge.requestResync(); "" }
+                                "notification" -> NotificationBridge.executeAction(command.getString("value"))
+                                else -> phoneControls.execute(command)
+                            }
+                            client.phoneControlResult(connected, command.getString("id"), error)
+                        }
+                        Thread.sleep(1000)
+                    }
+                }
+            } catch (_: InterruptedException) { return }
+            catch (_: Exception) {
+                if (running.get() && connectionGeneration.get() == generation) {
+                    try { Thread.sleep(2000) } catch (_: InterruptedException) { return }
+                }
+            } finally { controlSocket = null }
+        }
+    }
+
+    private fun schedulePhoneDataSync(desktop: TrustedDesktop,
+        forceMedia: Boolean = true) {
+        syncRequested.set(true)
+        if (forceMedia) forceMediaSync.set(true)
+        if (!syncActive.compareAndSet(false, true)) return
+        syncWorker.execute {
+            try {
+                while (running.get() && syncRequested.getAndSet(false)) {
+                    val mediaForced = forceMediaSync.getAndSet(false)
+                    syncError = ""
+                    try {
+                        PairingClient().openSession(desktop).use { connected ->
+                            val client = PairingClient()
+                            val people = PhonePeople(this)
+                            try {
+                                if (people.contactsEnabled && people.canReadContacts())
+                                    client.syncContacts(connected, people.contacts()) {
+                                        people.contactsEnabled && people.canReadContacts()
+                                    }
+                                else client.clearContacts(connected)
+                            } catch (failure: Exception) {
+                                syncError = "Some contacts could not sync. Check Contacts access on your phone."
+                                Log.w("LinkDeckConnection", "Contact sync failed", failure)
+                            }
+                            try {
+                                client.syncRecentCalls(connected,
+                                    if (people.callsEnabled && people.canReadCalls())
+                                        people.recentCalls() else emptyList())
+                            } catch (failure: Exception) {
+                                syncError = "Recent calls could not sync. Check call history access on your phone."
+                                Log.w("LinkDeckConnection", "Recent call sync failed", failure)
+                            }
+
+                            val library = PhoneMediaLibrary(this)
+                            val mediaToken = library.changeToken()
+                            if ((mediaForced || mediaToken != lastMediaToken)
+                                && library.enabled && library.hasAccess()) {
+                                synchronized(SelectedMediaCatalog.syncLock) {
+                                    val oldSelections = SelectedMediaCatalog(this)
+                                    if (oldSelections.pendingDesktopClear()) {
+                                        client.clearSelectedMedia(connected)
+                                        oldSelections.markDesktopCleared()
+                                    }
+                                }
+                                val snapshotId = client.beginMediaSnapshot(connected)
+                                val thumbnails = SelectedMediaCatalog(this)
+                                library.forEachAccessibleItem { item ->
+                                    check(running.get() && library.enabled && library.hasAccess())
+                                    client.uploadSelectedMedia(connected, item,
+                                        thumbnails.thumbnailJpeg(item.uri, 320))
+                                }
+                                client.endMediaSnapshot(connected, snapshotId)
+                                lastMediaToken = mediaToken
+                            } else if (mediaForced || mediaToken != lastMediaToken) {
+                                client.clearSelectedMedia(connected)
+                                lastMediaToken = mediaToken
+                            }
+                        }
+                    } catch (failure: Exception) {
+                        syncError = "Sync was interrupted. Check the connection and try again."
+                        Log.w("LinkDeckConnection", "Phone data sync failed", failure)
+                    } finally { syncVersion = UUID.randomUUID().toString() }
+                }
+            } finally {
+                syncActive.set(false)
+                if (running.get() && syncRequested.get()) schedulePhoneDataSync(desktop)
+            }
         }
     }
 
@@ -150,7 +311,8 @@ class DesktopConnectionService : Service() {
                 importWorker.execute {
                     try {
                         val catalog = SelectedMediaCatalog(this)
-                        val uri = catalog.uriForAsset(request.assetId)
+                        val uri = PhoneMediaLibrary(this).uriForAsset(request.assetId)
+                            ?: catalog.uriForAsset(request.assetId)
                         if (uri == null) {
                             reportMediaUnavailable(client, desktop, request.id,
                                 purpose, "PERMISSION_DENIED")
@@ -163,13 +325,19 @@ class DesktopConnectionService : Service() {
                             reportMediaUnavailable(client, desktop, request.id,
                                 purpose, "SIZE_LIMIT")
                             return@execute
+                        } catch (_: SecurityException) {
+                            reportMediaUnavailable(client, desktop, request.id,
+                                purpose, "PERMISSION_DENIED")
+                            return@execute
                         } catch (_: Exception) {
                             reportMediaUnavailable(client, desktop, request.id,
                                 purpose, "NOT_FOUND")
                             return@execute
                         }
                         client.sendDocument(this, desktop, document) { _, _ ->
-                            check(running.get() && catalog.uriForAsset(request.assetId) == uri) {
+                            check(running.get() && (PhoneMediaLibrary(this)
+                                .uriForAsset(request.assetId) == uri
+                                || catalog.uriForAsset(request.assetId) == uri)) {
                                 "Selected media access ended"
                             }
                         }
@@ -266,6 +434,9 @@ class DesktopConnectionService : Service() {
             .setContentText(message)
             .setContentIntent(openIntent)
             .setOngoing(true)
+            .addAction(Notification.Action.Builder(null, "Stop ringing", PendingIntent.getService(
+                this, 2, Intent(this, DesktopConnectionService::class.java).setAction(ACTION_STOP_RING),
+                PendingIntent.FLAG_IMMUTABLE)).build())
             .addAction(Notification.Action.Builder(
                 Icon.createWithResource(this, android.R.drawable.ic_menu_close_clear_cancel),
                 "Disconnect", stopIntent,
@@ -274,16 +445,25 @@ class DesktopConnectionService : Service() {
     }
 
     override fun onDestroy() {
+        phoneControls.stopRinging()
+        changesHandler.removeCallbacksAndMessages(null)
+        contentResolver.unregisterContentObserver(changes)
         running.set(false)
+        connectionGeneration.incrementAndGet()
+        runCatching { controlSocket?.close() }
+        controlWorker.shutdownNow()
         socket?.close()
         worker.shutdownNow()
         importWorker.shutdownNow()
+        syncWorker.shutdownNow()
         super.onDestroy()
     }
 
     companion object {
+        const val ACTION_STOP_RING = "org.linkdeck.app.STOP_RING"
         const val ACTION_STOP = "org.linkdeck.app.STOP_CONNECTION"
         const val ACTION_RECONNECT = "org.linkdeck.app.RECONNECT"
+        const val ACTION_SYNC = "org.linkdeck.app.SYNC_PHONE_DATA"
         private const val CHANNEL = "linkdeck-connection"
         private const val NOTIFICATION_ID = 1
     }

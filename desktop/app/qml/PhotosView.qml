@@ -4,12 +4,39 @@ import QtQuick.Layouts
 
 Item {
     id: gallery
+    property bool detailMode: false
+    property bool loading: false
+    property bool importsOpen: false
+    property var selectedAsset: null
     property string previewUrl: ""
     property string previewName: ""
     property string previewDeviceId: ""
     property string previewAssetId: ""
     property string previewState: ""
     property string previewError: ""
+    onPreviewNameChanged: {
+        if (previewName !== "") {
+            if (Theme.reducedMotion) {
+                previewEntrance.stop()
+                previewPanel.opacity = 1
+                previewPanel.scale = 1
+            } else {
+                previewEntrance.restart()
+            }
+        }
+    }
+    ParallelAnimation {
+        id: previewEntrance
+        NumberAnimation { target: previewPanel; property: "opacity"; from: 0; to: 1; duration: Theme.motionNormal }
+        NumberAnimation {
+            target: previewPanel
+            property: "scale"
+            from: 0.97
+            to: 1
+            duration: Theme.motionSlow
+            easing.type: Easing.OutCubic
+        }
+    }
 
     function syncSelectedPreview() {
         if (gallery.previewAssetId === "")
@@ -43,10 +70,11 @@ Item {
         spacing: Theme.space2
 
         RowLayout {
+            visible: !gallery.detailMode
             Layout.fillWidth: true
             Text {
                 Layout.fillWidth: true
-                text: qsTr("Selected phone media")
+                text: qsTr("Photos on your phone")
                 color: Theme.text
                 font.family: Theme.fontFamily
                 font.pointSize: 17
@@ -65,7 +93,8 @@ Item {
         }
         Text {
             Layout.fillWidth: true
-            text: qsTr("Choose photos for browsing in the Android app. Only selected items and small previews appear here; originals stay on the phone until you import them.")
+            visible: !gallery.detailMode
+            text: qsTr("Allow all or selected photos in the Android app. This page shows the photos Android lets LinkDeck read. Originals stay on your phone until you import them.")
             color: Theme.secondaryText
             wrapMode: Text.WordWrap
             textFormat: Text.PlainText
@@ -80,13 +109,157 @@ Item {
         Text {
             visible: Service.selectedMedia.length === 0
             Layout.fillWidth: true
-            text: qsTr("No phone media selected for browsing yet.")
+            text: gallery.loading ? qsTr("Loading phone photos…")
+                : qsTr("No phone photos are available yet. Allow photo access in the Android app.")
             color: Theme.mutedText
+        }
+        Item {
+            visible: gallery.detailMode && !gallery.importsOpen
+                && gallery.selectedAsset !== null
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+
+            ColumnLayout {
+                anchors.fill: parent
+                spacing: Theme.space2
+                RowLayout {
+                    Layout.fillWidth: true
+                    Layout.topMargin: 0
+                    spacing: Theme.space2
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 4
+                        Text {
+                            Layout.fillWidth: true
+                            text: gallery.selectedAsset
+                                ? String(gallery.selectedAsset.fileName || "") : ""
+                            textFormat: Text.PlainText
+                            color: Theme.text
+                            font.family: Theme.fontFamily
+                            font.pointSize: 22
+                            font.weight: Font.DemiBold
+                            elide: Text.ElideRight
+                        }
+                        Text {
+                            text: gallery.selectedAsset
+                                ? qsTr("%1 · %2").arg(String(gallery.selectedAsset.captureDate || ""))
+                                    .arg(Theme.fileSize(gallery.selectedAsset.size)) : ""
+                            textFormat: Text.PlainText
+                            color: Theme.secondaryText
+                            font.pointSize: 10
+                        }
+                    }
+                    NavButton {
+                        compact: gallery.width < 480
+                        label: qsTr("Imported media")
+                        symbol: "▧"
+                        onClicked: gallery.importsOpen = true
+                    }
+                }
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 1
+                    color: Theme.divider
+                    Accessible.ignored: true
+                }
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    radius: 7
+                    color: "transparent"
+                    Accessible.ignored: true
+                    Image {
+                        id: detailThumbnail
+                        anchors.fill: parent
+                        anchors.margins: Theme.space3
+                        source: gallery.selectedAsset
+                            ? String(gallery.selectedAsset.thumbnailUrl || "") : ""
+                        sourceSize.width: 640
+                        sourceSize.height: 640
+                        asynchronous: true
+                        fillMode: Image.PreserveAspectFit
+                        opacity: status === Image.Ready ? 1 : 0
+                        Behavior on opacity { NumberAnimation { duration: Theme.motionNormal } }
+                    }
+                    Column {
+                        visible: detailThumbnail.status === Image.Error
+                            || detailThumbnail.source.toString() === ""
+                        anchors.centerIn: parent
+                        spacing: Theme.space2
+                        LineIcon {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            width: 40
+                            height: 40
+                            name: "photos"
+                            color: Theme.mutedText
+                        }
+                        Text {
+                            text: qsTr("Preview unavailable")
+                            color: Theme.secondaryText
+                            font.pointSize: 10
+                        }
+                    }
+                }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.space1
+                    Text {
+                        Layout.fillWidth: true
+                        text: qsTr("Original on your phone")
+                        wrapMode: Text.WordWrap
+                        color: Theme.secondaryText
+                        font.pointSize: 10
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.space1
+                        Item { Layout.fillWidth: true }
+                        NavButton {
+                            visible: !!gallery.selectedAsset
+                                && !gallery.selectedAsset.isVideo
+                            label: qsTr("Preview original")
+                            symbol: "↗"
+                            onClicked: {
+                                gallery.previewUrl = ""
+                                gallery.previewName = String(gallery.selectedAsset.fileName)
+                                gallery.previewDeviceId = String(gallery.selectedAsset.deviceId)
+                                gallery.previewAssetId = String(gallery.selectedAsset.id)
+                                gallery.previewState = "queued"
+                                gallery.previewError = ""
+                                Service.queueSelectedMediaPreview(
+                                    gallery.previewDeviceId, gallery.previewAssetId)
+                            }
+                        }
+                        NavButton {
+                            visible: !!gallery.selectedAsset
+                                && gallery.selectedAsset.importState !== "queued"
+                                && gallery.selectedAsset.importState !== "processing"
+                                && gallery.selectedAsset.importState !== "completed"
+                            label: qsTr("Import original")
+                            symbol: "↓"
+                            current: true
+                            onClicked: Service.queueSelectedMediaImport(
+                                String(gallery.selectedAsset.deviceId),
+                                String(gallery.selectedAsset.id))
+                        }
+                        Text {
+                            visible: !!gallery.selectedAsset
+                                && (gallery.selectedAsset.importState === "queued"
+                                    || gallery.selectedAsset.importState === "processing"
+                                    || gallery.selectedAsset.importState === "completed")
+                            text: gallery.selectedAsset
+                                && gallery.selectedAsset.importState === "completed"
+                                ? qsTr("Imported") : qsTr("Import in progress")
+                            color: Theme.accent
+                        }
+                    }
+                }
+            }
         }
         ListView {
             Layout.fillWidth: true
             Layout.preferredHeight: Math.min(228, contentHeight)
-            visible: Service.selectedMedia.length > 0
+            visible: !gallery.detailMode && Service.selectedMedia.length > 0
             model: Service.selectedMedia
             spacing: Theme.space1
             clip: true
@@ -98,8 +271,9 @@ Item {
                 height: 72
                 radius: Theme.radius
                 color: Theme.surfaceRaised
-                Accessible.name: qsTr("%1 on %2").arg(
-                    String(modelData.fileName), String(modelData.deviceName))
+                Accessible.name: qsTr("%1 on %2")
+                    .arg(String(modelData.fileName))
+                    .arg(String(modelData.deviceName))
 
                 RowLayout {
                     anchors.fill: parent
@@ -139,10 +313,10 @@ Item {
                             font.weight: Font.DemiBold
                         }
                         Text {
-                            text: qsTr("%1 · %2 bytes · %3").arg(
-                                String(selectedDelegate.modelData.deviceName),
-                                String(selectedDelegate.modelData.size),
-                                String(selectedDelegate.modelData.captureDate))
+                            text: qsTr("%1 · %2 bytes · %3")
+                                .arg(String(selectedDelegate.modelData.deviceName))
+                                .arg(String(selectedDelegate.modelData.size))
+                                .arg(String(selectedDelegate.modelData.captureDate))
                             textFormat: Text.PlainText
                             color: Theme.secondaryText
                             font.pointSize: 8
@@ -193,37 +367,51 @@ Item {
             }
         }
         NavButton {
-            visible: Service.selectedMediaHasMore
+            visible: !gallery.detailMode && Service.selectedMediaHasMore
             label: qsTr("Load more")
             symbol: "↓"
             onClicked: Service.loadMoreSelectedMedia()
         }
 
-        Text {
-            text: qsTr("Imported photos and videos")
-            color: Theme.text
-            font.family: Theme.fontFamily
-            font.pointSize: 17
-            font.weight: Font.DemiBold
+        RowLayout {
+            visible: !gallery.detailMode || gallery.importsOpen
+            Layout.fillWidth: true
+            Text {
+                Layout.fillWidth: true
+                text: qsTr("Imported photos and videos")
+                color: Theme.text
+                font.family: Theme.fontFamily
+                font.pointSize: 17
+                font.weight: Font.DemiBold
+            }
+            NavButton {
+                visible: gallery.detailMode
+                label: qsTr("Back to phone")
+                symbol: "←"
+                onClicked: gallery.importsOpen = false
+            }
         }
         Text {
             Layout.fillWidth: true
-            text: qsTr("Choose media in the Android app, or request an original above. Imports are saved under Pictures/LinkDeck by capture date when available.")
+            visible: !gallery.detailMode || gallery.importsOpen
+            text: qsTr("Request an original above or share it from Android. Imports are saved under Pictures/LinkDeck by capture date when available.")
             color: Theme.secondaryText
             wrapMode: Text.WordWrap
             textFormat: Text.PlainText
         }
         Text {
-            visible: Service.photos.length === 0
+            visible: (!gallery.detailMode || gallery.importsOpen)
+                && Service.photos.length === 0
             Layout.fillWidth: true
-            text: qsTr("No media imported yet. Open LinkDeck on your phone and choose photos or videos to import.")
+            text: qsTr("No media imported yet. Request an original above, or share a photo from Android to your PC.")
             color: Theme.mutedText
             wrapMode: Text.WordWrap
         }
         ListView {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            visible: Service.photos.length > 0
+            visible: (!gallery.detailMode || gallery.importsOpen)
+                && Service.photos.length > 0
             model: Service.photos
             spacing: Theme.space1
             clip: true
@@ -309,12 +497,13 @@ Item {
     }
 
     Rectangle {
+        id: previewPanel
         anchors.fill: parent
         visible: gallery.previewName !== ""
         z: 5
-        color: Theme.canvas
-        border.color: Theme.outline
-        radius: Theme.radius
+        color: Theme.contentSurface
+        border.color: Theme.glassBorder
+        radius: Theme.panelRadius
         Accessible.role: Accessible.Dialog
         Accessible.name: qsTr("Photo preview")
 

@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="160" height="320" viewBox="0 0 160 320">
+<defs><linearGradient id="sky" x2="0" y2="1"><stop stop-color="#050607"/><stop offset="1" stop-color="#151d24"/></linearGradient><linearGradient id="moon" x2="0" y2="1"><stop stop-color="#f4f2dd"/><stop offset="1" stop-color="#708996"/></linearGradient></defs>
+<path fill="url(#sky)" d="M0 0h160v320H0z"/>
+<circle cx="80" cy="88" r="36" fill="url(#moon)"/>
+<circle cx="80" cy="73" r="37" fill="#060809"/>
+<path d="M0 290q40-22 80-8t80-10v48H0z" fill="#1a252e" opacity=".6"/>
+</svg>

@@ -37,6 +37,6 @@ set(CPACK_DEBIAN_FILE_NAME DEB-DEFAULT)
 set(CPACK_DEBIAN_PACKAGE_MAINTAINER "LinkDeck contributors")
 set(CPACK_DEBIAN_PACKAGE_SECTION utils)
 set(CPACK_DEBIAN_PACKAGE_DEPENDS
-    "libc6, libstdc++6, libssl3t64, libqt6core6t64 (>= 6.10), libqt6concurrent6 (>= 6.10), libqt6dbus6 (>= 6.10), libqt6gui6 (>= 6.10), libqt6network6 (>= 6.10), libqt6qml6 (>= 6.10), libqt6quick6 (>= 6.10), libqt6sql6 (>= 6.10), libqt6widgets6 (>= 6.10), libqt6keychain1 (>= 0.15), libqrencode4, libqt6sql6-sqlite, qml6-module-qtquick, qml6-module-qtquick-layouts, qml6-module-qtquick-templates, qt6-qpa-plugins")
-set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "avahi-daemon")
+    "libc6, libstdc++6, libssl3t64, libqt6core6t64 (>= 6.10), libqt6concurrent6 (>= 6.10), libqt6dbus6 (>= 6.10), libqt6gui6 (>= 6.10), libqt6network6 (>= 6.10), libqt6qml6 (>= 6.10), libqt6quick6 (>= 6.10), libqt6sql6 (>= 6.10), libqt6widgets6 (>= 6.10), libqt6keychain1 (>= 0.15), libqrencode4, libqt6sql6-sqlite, qml6-module-qtquick, qml6-module-qtquick-layouts, qml6-module-qtquick-templates, qml6-module-qtquick-controls, qml6-module-qtquick-dialogs, qt6-qpa-plugins, qt6-svg-plugins, qml6-module-qtquick-effects, qml6-module-qtcore")
+set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "avahi-daemon, pipewire-bin, bluez-obexd")
 include(CPack)

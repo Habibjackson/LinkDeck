@@ -69,18 +69,28 @@ class SelectedMediaCatalog(private val context: Context) {
         return Item(id, uri, name, mime, size, captureDate)
     }
 
-    fun thumbnailJpeg(uri: Uri): ByteArray {
-        val bitmap = try {
-            context.contentResolver.loadThumbnail(uri, Size(160, 160), null)
+    fun thumbnailJpeg(uri: Uri, edge: Int = 160): ByteArray {
+        val loaded = try {
+            context.contentResolver.loadThumbnail(uri, Size(edge, edge), null)
         } catch (_: Exception) {
             return byteArrayOf()
         }
-        for (quality in listOf(75, 55, 35)) {
-            val bytes = ByteArrayOutputStream()
-            if (bitmap.compress(Bitmap.CompressFormat.JPEG, quality, bytes)
-                && bytes.size() <= 32768) return bytes.toByteArray()
-        }
-        return byteArrayOf()
+        // Providers may return a larger image than requested. Enforce the wire
+        // limit ourselves while preserving the original aspect ratio.
+        val longest = maxOf(loaded.width, loaded.height)
+        val bitmap = if (longest > edge) {
+            Bitmap.createScaledBitmap(loaded,
+                maxOf(1, loaded.width * edge / longest),
+                maxOf(1, loaded.height * edge / longest), true).also { loaded.recycle() }
+        } else loaded
+        try {
+            for (quality in listOf(90, 80, 65, 50, 35)) {
+                val bytes = ByteArrayOutputStream()
+                if (bitmap.compress(Bitmap.CompressFormat.JPEG, quality, bytes)
+                    && bytes.size() <= 32768) return bytes.toByteArray()
+            }
+            return byteArrayOf()
+        } finally { bitmap.recycle() }
     }
 
     fun pendingDesktopClear(): Boolean = context.getSharedPreferences(
@@ -124,8 +134,12 @@ class SelectedMediaCatalog(private val context: Context) {
             .filter { it.isReadPermission }.map { it.uri.toString() }.toSet()
         for (uri in uris) {
             if (uri in held) {
-                context.contentResolver.releasePersistableUriPermission(
-                    Uri.parse(uri), Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                try {
+                    context.contentResolver.releasePersistableUriPermission(
+                        Uri.parse(uri), Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                } catch (_: SecurityException) {
+                    // Android may revoke a grant between enumeration and release.
+                }
             }
         }
         check(prefs.edit().putString("items", "{}")

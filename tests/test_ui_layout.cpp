@@ -1,0 +1,224 @@
+#include "ServiceClient.h"
+#include "CommunicationController.h"
+#include "PairingQr.h"
+#include "SnapshotListModel.h"
+#include <QApplication>
+#include <QBuffer>
+#include <QDBusConnection>
+#include <QDir>
+#include <QImage>
+#include <QPainter>
+#include <QPointer>
+#include <QQmlApplicationEngine>
+#include <QQuickItem>
+#include <QQuickWindow>
+#include <QTemporaryDir>
+#include <QTest>
+using namespace linkdeck;
+
+class LayoutPhoneService : public QObject {
+    Q_OBJECT
+    Q_CLASSINFO("D-Bus Interface", "org.linkdeck.Service1")
+public:
+    QVariantList contacts, media, notifications;
+    bool online = true;
+    QVariantMap state{{"controlsReady", true}, {"battery", 83}, {"sound", "normal"}, {"mediaEnabled", true}};
+public slots:
+    QVariantMap Status() { return {{"state", "ready"}, {"deviceCount", 1}}; }
+    QVariantList Devices() { return {QVariantMap{{"id", "phone"}, {"name", "My Android phone"}, {"platform", "Android"}, {"online", online}, {"phoneState", state}, {"lastSeen", "2026-11-13T08:00:00Z"}}}; }
+    QVariantList PhoneContactsPage(int offset, int limit, const QString &) { return contacts.mid(offset, limit); }
+    QVariantList DialerContacts(const QString &number) { return number.isEmpty() ? QVariantList{} : QVariantList{QVariantMap{{"id", "0"}, {"deviceId", "phone"}, {"name", "Maya Chen"}, {"matchedNumber", "+15550100100"}, {"numbers", QStringList{"+15550100100"}}}}; }
+    QVariantList RecentPhoneCalls() { return {}; }
+    QVariantList SelectedMediaPage(int offset, int limit) { return media.mid(offset, limit); }
+    QVariantList Notifications() { return notifications; }
+    QVariantList SharedItems() { return {}; }
+    QVariantList OutgoingShares() { return {}; }
+    QVariantList OutgoingFiles() { return {}; }
+    QVariantList Photos() { return {}; }
+    QVariantList Transfers() { return {}; }
+    QString TransferInbox() { return {}; }
+    QVariantMap PendingPairing() { return {}; }
+    int NotificationRetentionDays() { return 7; }
+};
+
+static QQuickItem *named(QQuickItem *item, const QString &name) {
+    if (item->objectName() == name) return item;
+    for (auto *child : item->childItems()) if (auto *match = named(child, name)) return match;
+    return nullptr;
+}
+class UiLayoutTest : public QObject {
+    Q_OBJECT
+    LayoutPhoneService service;
+    std::unique_ptr<QQmlApplicationEngine> engine;
+    QQuickWindow *window = nullptr;
+    ServiceClient *client = nullptr;
+    QObject *theme = nullptr;
+    QStringList warnings;
+    QQuickItem *item(const QString &name) { return named(window->contentItem(), name); }
+    QRectF rect(QQuickItem *item) { return item->mapRectToScene(item->boundingRect()); }
+    void shot(const QString &name) {
+        const QString path = qEnvironmentVariable("LINKDECK_UI_SCREENSHOTS");
+        if (path.isEmpty()) return;
+        QDir().mkpath(path); window->grabWindow().save(path + "/" + name + ".png");
+    }
+    void page(int page, int width = 1280, int height = 800) {
+        window->setProperty("page", page); window->resize(width, height); QTest::qWait(100);
+    }
+private slots:
+    void initTestCase() {
+        QImage image(320, 320, QImage::Format_RGB32);
+        QPainter painter(&image); QLinearGradient gradient(0, 0, 320, 320);
+        gradient.setColorAt(0, QColor("#294672")); gradient.setColorAt(1, QColor("#9a8c68"));
+        painter.fillRect(image.rect(), gradient); painter.end();
+        QByteArray bytes; QBuffer buffer(&bytes); buffer.open(QIODevice::WriteOnly); image.save(&buffer, "PNG");
+        const QString url = "data:image/png;base64," + QString::fromLatin1(bytes.toBase64());
+        service.state.insert("wallpaperUrl", url); service.state.insert("wallpaperState", "ready");
+        for (int i = 0; i < 180; ++i) {
+            service.contacts.append(QVariantMap{{"id", QString::number(i)}, {"deviceId", "phone"}, {"name", i == 0 ? "Maya Chen" : QString("Contact %1 with a long display name").arg(i)}, {"numbers", QStringList{QString("+1555010%1").arg(i, 4, 10, QChar('0'))}}, {"photoUrl", url}});
+            service.media.append(QVariantMap{{"id", QString::number(i)}, {"deviceId", "phone"}, {"fileName", QString("Photo %1.jpg").arg(i)}, {"thumbnailUrl", url}, {"captureDate", "2026-11-13"}});
+        }
+        for (int i = 0; i < 30; ++i)
+            service.notifications.append(QVariantMap{{"sourceKey", QString::number(i)}, {"deviceId", "phone"}, {"app", "Calendar"}, {"title", QString("Meeting %1").arg(i)}, {"body", "Your next meeting starts in 10 minutes."}, {"postedAt", "2026-11-13T08:00:00Z"}});
+        auto bus = QDBusConnection::sessionBus();
+        QVERIFY(bus.registerObject("/org/linkdeck/Service1", &service, QDBusConnection::ExportAllSlots));
+        QVERIFY(bus.registerService("org.linkdeck.Service1"));
+        qmlRegisterTypesAndRevisions<ServiceClient>("LinkDeck", 1);
+        qmlRegisterTypesAndRevisions<CommunicationController>("LinkDeck", 1);
+        qmlRegisterTypesAndRevisions<PairingQr>("LinkDeck", 1);
+        qmlRegisterTypesAndRevisions<SnapshotListModel>("LinkDeck", 1);
+        engine = std::make_unique<QQmlApplicationEngine>();
+        connect(engine.get(), &QQmlEngine::warnings, this, [this](const QList<QQmlError> &errors) {
+            for (const auto &error : errors) warnings.append(error.toString());
+        });
+        engine->loadFromModule("LinkDeck", "Main");
+        QVERIFY2(!engine->rootObjects().isEmpty(), qPrintable(warnings.join('\n')));
+        window = qobject_cast<QQuickWindow *>(engine->rootObjects().first()); QVERIFY(window);
+        client = engine->singletonInstance<ServiceClient *>("LinkDeck", "Service"); QVERIFY(client);
+        theme = engine->singletonInstance<QObject *>("LinkDeck", "Theme"); QVERIFY(theme);
+        theme->setProperty("reducedMotion", true);
+        QTRY_COMPARE(client->phoneContacts().size(), 100);
+        QTRY_COMPARE(client->notifications().size(), 30);
+        QTest::qWait(200);
+    }
+    void allPagesFitResponsiveWindow_data() {
+        QTest::addColumn<int>("width"); QTest::addColumn<int>("height"); QTest::addColumn<int>("pageId");
+        for (auto size : {QSize(640,520), QSize(800,620), QSize(960,640), QSize(1119,700), QSize(1120,620), QSize(1280,800), QSize(1600,900)})
+            for (int page : {2,3,5,6,7,8})
+                QTest::newRow(qPrintable(QString("%1x%2-page%3").arg(size.width()).arg(size.height()).arg(page))) << size.width() << size.height() << page;
+    }
+    void allPagesFitResponsiveWindow() {
+        QFETCH(int, width); QFETCH(int, height); QFETCH(int, pageId);
+        page(pageId, width, height);
+        QCOMPARE(window->width(), width); QCOMPARE(window->height(), height);
+        const bool collapsed = window->property("sidebarCollapsed").toBool();
+        QCOMPARE(collapsed, width < 1120);
+        const QRectF bounds(0, 0, width, height);
+        auto *sidebar = item("sidebarSlot"); QVERIFY(sidebar && sidebar->isVisible());
+        QCOMPARE(sidebar->width(), collapsed ? 76.0 : 336.0);
+        auto *rail = item("compactPhoneRail"); QVERIFY(rail);
+        QCOMPARE(rail->isVisible(), collapsed);
+        if ((pageId == 5 || pageId == 6 || pageId == 8) && !window->property("compactPeople").toBool()) {
+            QVERIFY2(item("listPane")->width() > item("detailSurface")->width(), "The contact list should have more room than the detail pane");
+        }
+        auto *surface = item(pageId == 3 ? "listPane" : "detailSurface");
+        QVERIFY(surface && surface->isVisible()); QVERIFY(bounds.contains(rect(surface)));
+        if (pageId == 5 || pageId == 6) {
+            auto *dialer = item("contactDialer"); auto *actions = item("dialerCallActions");
+            QVERIFY(dialer && actions && actions->isVisible());
+            QVERIFY2(bounds.contains(rect(actions)), qPrintable(QString("Call actions outside window: %1,%2 %3x%4").arg(rect(actions).x()).arg(rect(actions).y()).arg(rect(actions).width()).arg(rect(actions).height())));
+            QVERIFY(dialer->height() > 280);
+            auto *keypad = item("dialerKeypad"); auto *scroll = item("dialerScroll");
+            QVERIFY(keypad && scroll);
+            QVERIFY2(rect(scroll).contains(rect(keypad)), "All twelve dialer keys must fit without clipping");
+        }
+        if (pageId == 8) { auto *input = item("messageInput"); QVERIFY(input && input->isVisible()); QVERIFY(bounds.contains(rect(input))); QVERIFY(input->height() >= 64); }
+        if (width == 640 || width == 1280) shot(QString("%1x%2-page%3").arg(width).arg(height).arg(pageId));
+    }
+    void resizePreservesTypedNumberAndDrawerContents() {
+        page(6); auto *dialer = item("contactDialer"); auto *input = item("dialerNumberInput"); QVERIFY(input);
+        input->setProperty("text", "12345");
+        window->resize(640, 520); QTest::qWait(100);
+        QCOMPARE(item("contactDialer"), dialer); QCOMPARE(input->property("text").toString(), "12345");
+        auto *browse = item("browseContactsButton"); QVERIFY(browse && browse->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(browse, "clicked")); QTest::qWait(100);
+        auto *list = item("peopleList"); QVERIFY(list && list->isVisible());
+        QVERIFY(rect(list).width() > 300); shot("compact-contacts-drawer");
+        auto *drawer = window->findChild<QObject *>("contactsDrawer"); QVERIFY(drawer);
+        QVERIFY(QMetaObject::invokeMethod(drawer, "close"));
+        auto *phoneButton = item("phoneDrawerButton"); QVERIFY(phoneButton);
+        QVERIFY(QMetaObject::invokeMethod(phoneButton, "clicked")); QTest::qWait(100);
+        QVERIFY(item("phoneSidebar")->isVisible()); shot("compact-phone-drawer");
+        auto *notices = item("notificationList"); QVERIFY(notices && notices->height() > 300);
+        notices->setProperty("contentY", 0.0); QTest::qWait(100); shot("compact-notifications-scrolled");
+        auto *phoneDrawer = window->findChild<QObject *>("phoneDrawer"); QVERIFY(phoneDrawer);
+        QVERIFY(QMetaObject::invokeMethod(phoneDrawer, "close")); QTest::qWait(50);
+        auto *noticeButton = item("railNotificationsButton"); QVERIFY(noticeButton && noticeButton->isVisible());
+        noticeButton->forceActiveFocus(); QTest::keyClick(window, Qt::Key_Space); QTest::qWait(100);
+        QVERIFY(phoneDrawer->property("opened").toBool());
+        QVERIFY(notices->property("contentY").toDouble() >= -1);
+        window->resize(1280, 800); QTest::qWait(100);
+        QVERIFY(!phoneDrawer->property("opened").toBool());
+        QCOMPARE(item("contactDialer"), dialer); QCOMPARE(input->property("text").toString(), "12345");
+    }
+    void statusAndSoundMenuDoNotMoveNotificationsOrRecreateActions() {
+        page(6);
+        auto *list = item("notificationList"); QVERIFY(list);
+        const auto before = rect(list);
+        QPointer<QQuickItem> sound = item("phoneAction_sound"); QVERIFY(sound);
+        auto *actions = item("phoneActions"); QVERIFY(actions);
+        actions->setProperty("soundOpen", true); QTest::qWait(100);
+        QCOMPARE(rect(list), before);
+        actions->setProperty("soundOpen", false);
+        service.state.insert("pending", true); service.state.insert("mediaArtist", "A longer artist title");
+        service.state.insert("controlError", "A longer connection message that wraps to a second line.");
+        client->refresh(); QTest::qWait(150);
+        QCOMPARE(rect(list), before); QVERIFY(sound); QCOMPARE(item("phoneAction_sound"), sound.data());
+        service.online = false; client->refresh(); QTest::qWait(150); QCOMPARE(rect(list), before);
+        service.online = true; service.state.remove("pending"); service.state.remove("controlError"); client->refresh(); QTest::qWait(100);
+    }
+    void suggestionsDoNotMoveKeypadAndCanBeChosenWithKeyboard() {
+        page(6); auto *input = item("dialerNumberInput"); auto *keypad = item("dialerKeypad"); QVERIFY(input && keypad);
+        input->setProperty("text", ""); input->forceActiveFocus(); QTest::qWait(50);
+        const auto before = rect(keypad);
+        input->setProperty("text", "155"); QTRY_VERIFY(!client->dialerMatches().isEmpty()); QTest::qWait(100);
+        QCOMPARE(rect(keypad), before); shot("dialer-suggestions");
+        auto *popup = window->findChild<QObject *>("dialerSuggestionsPopup"); QVERIFY(popup && popup->property("visible").toBool());
+        QTest::keyClick(window, Qt::Key_Down); QTest::keyClick(window, Qt::Key_Return); QTest::qWait(100);
+        QCOMPARE(input->property("text").toString(), "+15550100100");
+        QVERIFY(!popup->property("visible").toBool());
+    }
+    void refreshingListsKeepsVisibleRowsSelectionAndMessageDraft() {
+        page(8); auto *input = item("messageInput"); QVERIFY(input);
+        input->setProperty("text", "An unsent draft"); input->forceActiveFocus();
+        auto *list = item("peopleList"); QVERIFY(list);
+        list->setProperty("contentY", 600.0); QTest::qWait(50);
+        const double before = list->property("contentY").toDouble();
+        auto changed = service.contacts[10].toMap(); changed["name"] = "Updated contact name"; service.contacts[10] = changed;
+        client->refreshPhonePeople(); QTest::qWait(150);
+        QCOMPARE(list->property("contentY").toDouble(), before);
+        QCOMPARE(input->property("text").toString(), "An unsent draft"); QVERIFY(input->hasActiveFocus());
+        const QString selected = window->property("selectedItemKey").toString();
+        service.contacts.prepend(QVariantMap{{"id", "new"}, {"deviceId", "phone"}, {"name", "A new contact"}, {"numbers", QStringList{"123"}}});
+        client->refreshPhonePeople(); QTest::qWait(150);
+        QCOMPARE(window->property("selectedItemKey").toString(), selected);
+        QCOMPARE(window->property("selectedIndex").toInt(), 1);
+        QCOMPARE(input->property("text").toString(), "An unsent draft"); QVERIFY(input->hasActiveFocus());
+    }
+    void lightThemeAndWindowControls() {
+        page(6,640,520); theme->setProperty("dark", false); theme->setProperty("effectsEnabled", false); QTest::qWait(100); shot("compact-light");
+        QPointer<QQuickItem> maximize = item("windowmaximize"); QVERIFY(maximize);
+        QMetaObject::invokeMethod(maximize, "clicked"); QTest::qWait(50); QVERIFY(maximize);
+        QMetaObject::invokeMethod(maximize, "clicked"); QTest::qWait(50); QCOMPARE(window->visibility(), QWindow::Windowed);
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+    void cleanupTestCase() { engine.reset(); QDBusConnection::sessionBus().unregisterService("org.linkdeck.Service1"); }
+};
+int main(int argc, char **argv) {
+    // Never access the user's Bluetooth devices, daemon, or saved state from a UI test.
+    QTemporaryDir directory;
+    qputenv("XDG_DATA_HOME", directory.path().toUtf8()); qputenv("XDG_CONFIG_HOME", directory.path().toUtf8());
+    qputenv("DBUS_SYSTEM_BUS_ADDRESS", qgetenv("DBUS_SESSION_BUS_ADDRESS"));
+    QApplication app(argc, argv); app.setOrganizationName("LinkDeckTest"); app.setApplicationName("ResponsiveLayout");
+    UiLayoutTest test; return QTest::qExec(&test, argc, argv);
+}
+#include "test_ui_layout.moc"

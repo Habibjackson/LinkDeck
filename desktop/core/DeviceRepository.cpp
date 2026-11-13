@@ -1,9 +1,14 @@
 #include "DeviceRepository.h"
+#include "ContactMatching.h"
 
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QJsonDocument>
 #include <QSqlError>
+#include <QRegularExpression>
 #include <QSqlQuery>
 #include <QUuid>
 
@@ -74,6 +79,10 @@ bool DeviceRepository::initialize()
         "id TEXT PRIMARY KEY, name TEXT NOT NULL, platform TEXT NOT NULL, "
         "public_key_fingerprint TEXT NOT NULL UNIQUE, last_seen TEXT, revoked_at TEXT)")))
         return false;
+    if (!execute(QStringLiteral("CREATE TABLE IF NOT EXISTS phone_status ("
+        "device_id TEXT PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE, "
+        "status_json TEXT NOT NULL)")))
+        return false;
     if (!execute(QStringLiteral("CREATE TABLE IF NOT EXISTS device_capabilities ("
         "device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE, "
         "capability TEXT NOT NULL, PRIMARY KEY(device_id, capability))")))
@@ -100,12 +109,27 @@ bool DeviceRepository::initialize()
     if (!notificationColumns.exec(QStringLiteral("PRAGMA table_info(notifications)")))
         return false;
     bool hasPackageName = false;
+    bool hasAppIcon = false;
+    bool hasDismissedAt = false;
+    bool hasActions = false;
     while (notificationColumns.next()) {
+        if (notificationColumns.value(1).toString() == QLatin1String("actions_json")) hasActions = true;
         if (notificationColumns.value(1).toString() == QLatin1String("package_name"))
             hasPackageName = true;
+        if (notificationColumns.value(1).toString() == QLatin1String("app_icon_png"))
+            hasAppIcon = true;
+        if (notificationColumns.value(1).toString() == QLatin1String("dismissed_at"))
+            hasDismissedAt = true;
     }
+    if (!hasActions && !execute(QStringLiteral("ALTER TABLE notifications ADD COLUMN actions_json TEXT NOT NULL DEFAULT '[]'"))) return false;
     if (!hasPackageName && !execute(QStringLiteral("ALTER TABLE notifications "
         "ADD COLUMN package_name TEXT NOT NULL DEFAULT ''")))
+        return false;
+    if (!hasAppIcon && !execute(QStringLiteral("ALTER TABLE notifications "
+        "ADD COLUMN app_icon_png BLOB")))
+        return false;
+    if (!hasDismissedAt && !execute(QStringLiteral("ALTER TABLE notifications "
+        "ADD COLUMN dismissed_at TEXT")))
         return false;
     if (!execute(QStringLiteral("CREATE TABLE IF NOT EXISTS media_assets ("
         "device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE, "
@@ -116,7 +140,19 @@ bool DeviceRepository::initialize()
         "device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE, "
         "asset_id TEXT NOT NULL, file_name TEXT NOT NULL, mime TEXT NOT NULL, "
         "size INTEGER NOT NULL, capture_date TEXT, thumbnail_jpeg BLOB NOT NULL, "
-        "updated_at TEXT NOT NULL, PRIMARY KEY(device_id, asset_id))")))
+        "updated_at TEXT NOT NULL, sync_id TEXT NOT NULL DEFAULT '', "
+        "PRIMARY KEY(device_id, asset_id))")))
+        return false;
+    QSqlQuery mediaColumns(m_database);
+    if (!mediaColumns.exec(QStringLiteral("PRAGMA table_info(selected_media)")))
+        return false;
+    bool hasMediaSyncId = false;
+    while (mediaColumns.next()) {
+        if (mediaColumns.value(1).toString() == QLatin1String("sync_id"))
+            hasMediaSyncId = true;
+    }
+    if (!hasMediaSyncId && !execute(QStringLiteral("ALTER TABLE selected_media "
+        "ADD COLUMN sync_id TEXT NOT NULL DEFAULT ''")))
         return false;
     if (!execute(QStringLiteral("CREATE TABLE IF NOT EXISTS selected_media_import_requests ("
         "id TEXT PRIMARY KEY, device_id TEXT NOT NULL, asset_id TEXT NOT NULL, "
@@ -152,6 +188,25 @@ bool DeviceRepository::initialize()
         "path TEXT NOT NULL, file_name TEXT NOT NULL, size INTEGER NOT NULL, "
         "sha256 TEXT NOT NULL, "
         "modified_ms INTEGER NOT NULL, created_at TEXT NOT NULL)")))
+        return false;
+    if (!execute(QStringLiteral("CREATE TABLE IF NOT EXISTS phone_contacts ("
+        "device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE, "
+        "contact_id TEXT NOT NULL, name TEXT NOT NULL, numbers_json TEXT NOT NULL, "
+        "sync_id TEXT NOT NULL, PRIMARY KEY(device_id, contact_id))")))
+        return false;
+    QSqlQuery contactColumns(m_database);
+    if (!contactColumns.exec(QStringLiteral("PRAGMA table_info(phone_contacts)"))) return false;
+    bool hasContactPhoto = false;
+    while (contactColumns.next()) hasContactPhoto |= contactColumns.value(1).toString() == QLatin1String("photo_png");
+    if (!hasContactPhoto && !execute(QStringLiteral("ALTER TABLE phone_contacts ADD COLUMN photo_png BLOB"))) return false;
+    if (!execute(QStringLiteral("CREATE INDEX IF NOT EXISTS phone_contacts_name_idx "
+        "ON phone_contacts(name)")))
+        return false;
+    if (!execute(QStringLiteral("CREATE TABLE IF NOT EXISTS recent_phone_calls ("
+        "device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE, "
+        "call_id TEXT NOT NULL, name TEXT NOT NULL, number TEXT NOT NULL, "
+        "type TEXT NOT NULL, at_ms INTEGER NOT NULL, "
+        "PRIMARY KEY(device_id, call_id))")))
         return false;
     return execute(QStringLiteral("CREATE TABLE IF NOT EXISTS settings ("
         "key TEXT PRIMARY KEY, value TEXT NOT NULL)"));
@@ -243,6 +298,27 @@ bool DeviceRepository::updateLastSeen(const QString &id)
         "strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND revoked_at IS NULL"));
     query.addBindValue(id);
     return query.exec() && query.numRowsAffected() == 1;
+}
+
+QVariantMap DeviceRepository::phoneStatus(const QString &id) const
+{
+    QSqlQuery query(m_database);
+    query.prepare(QStringLiteral("SELECT status_json FROM phone_status WHERE device_id = ?"));
+    query.addBindValue(id);
+    if (!query.exec() || !query.next()) return {};
+    return QJsonDocument::fromJson(query.value(0).toByteArray()).object().toVariantMap();
+}
+
+bool DeviceRepository::savePhoneStatus(const QString &id, const QVariantMap &status)
+{
+    if (phoneStatus(id) == status) return true;
+    QSqlQuery query(m_database);
+    query.prepare(QStringLiteral("INSERT INTO phone_status(device_id, status_json) VALUES(?, ?) "
+        "ON CONFLICT(device_id) DO UPDATE SET status_json = excluded.status_json"));
+    query.addBindValue(id);
+    query.addBindValue(QString::fromUtf8(QJsonDocument(QJsonObject::fromVariantMap(status))
+        .toJson(QJsonDocument::Compact)));
+    return query.exec();
 }
 
 bool DeviceRepository::recordSharedText(const SharedItem &item)
@@ -492,31 +568,40 @@ NotificationWriteResult DeviceRepository::upsertNotification(
         || notification.packageName.isEmpty() || notification.packageName.size() > 256
         || notification.app.isEmpty() || notification.app.size() > 120
         || notification.title.size() > 512 || notification.body.size() > 2048
-        || notification.postedAt.isEmpty())
+        || notification.postedAt.isEmpty() || notification.appIconPng.size() > 16384
+        || notification.actionsJson.size() > 4096)
         return NotificationWriteResult::Error;
     QSqlQuery previous(m_database);
     previous.prepare(QStringLiteral("SELECT package_name, app, title, body, "
-        "posted_at, removed_at FROM notifications WHERE device_id = ? AND source_key = ?"));
+        "posted_at, removed_at, app_icon_png, dismissed_at, actions_json FROM notifications WHERE device_id = ? AND source_key = ?"));
     previous.addBindValue(notification.deviceId);
     previous.addBindValue(notification.sourceKey);
     if (!previous.exec()) {
         m_error = previous.lastError().text();
         return NotificationWriteResult::Error;
     }
-    if (previous.next() && previous.value(0).toString() == notification.packageName
+    const bool exists = previous.next();
+    const bool dismissed = exists && !previous.value(7).isNull()
+        && previous.value(4).toString() == notification.postedAt;
+    if (exists && previous.value(0).toString() == notification.packageName
         && previous.value(1).toString() == notification.app
         && previous.value(2).toString() == notification.title
         && previous.value(3).toString() == notification.body
         && previous.value(4).toString() == notification.postedAt
-        && previous.value(5).isNull())
+        && previous.value(5).isNull()
+        && previous.value(6).toByteArray() == notification.appIconPng
+        && previous.value(8).toString() == notification.actionsJson)
         return NotificationWriteResult::Unchanged;
     QSqlQuery write(m_database);
     write.prepare(QStringLiteral("INSERT INTO notifications "
-        "(device_id, source_key, package_name, app, title, body, posted_at, removed_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, NULL) "
+        "(device_id, source_key, package_name, app, title, body, posted_at, removed_at, app_icon_png, actions_json) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?) "
         "ON CONFLICT(device_id, source_key) DO UPDATE SET "
+        "dismissed_at=CASE WHEN notifications.posted_at=excluded.posted_at "
+        "THEN notifications.dismissed_at ELSE NULL END, "
         "package_name=excluded.package_name, app=excluded.app, title=excluded.title, "
-        "body=excluded.body, posted_at=excluded.posted_at, removed_at=NULL"));
+        "body=excluded.body, posted_at=excluded.posted_at, removed_at=NULL, "
+        "app_icon_png=excluded.app_icon_png, actions_json=excluded.actions_json"));
     write.addBindValue(notification.deviceId);
     write.addBindValue(notification.sourceKey);
     write.addBindValue(notification.packageName);
@@ -524,8 +609,10 @@ NotificationWriteResult DeviceRepository::upsertNotification(
     write.addBindValue(notification.title);
     write.addBindValue(notification.body);
     write.addBindValue(notification.postedAt);
+    write.addBindValue(notification.appIconPng);
+    write.addBindValue(notification.actionsJson);
     if (write.exec())
-        return NotificationWriteResult::Changed;
+        return dismissed ? NotificationWriteResult::Unchanged : NotificationWriteResult::Changed;
     m_error = write.lastError().text();
     return NotificationWriteResult::Error;
 }
@@ -596,8 +683,8 @@ QList<PhoneNotification> DeviceRepository::notifications(int limit) const
         return result;
     QSqlQuery query(m_database);
     query.prepare(QStringLiteral("SELECT device_id, source_key, package_name, app, "
-        "title, body, posted_at, COALESCE(removed_at, '') "
-        "FROM notifications ORDER BY posted_at DESC LIMIT ?"));
+        "title, body, posted_at, COALESCE(removed_at, ''), app_icon_png, actions_json "
+        "FROM notifications WHERE dismissed_at IS NULL ORDER BY posted_at DESC LIMIT ?"));
     query.addBindValue(limit);
     if (!query.exec())
         return result;
@@ -605,7 +692,7 @@ QList<PhoneNotification> DeviceRepository::notifications(int limit) const
         result.append({query.value(0).toString(), query.value(1).toString(),
             query.value(2).toString(), query.value(3).toString(),
             query.value(4).toString(), query.value(5).toString(),
-            query.value(6).toString(), query.value(7).toString()});
+            query.value(6).toString(), query.value(7).toString(), query.value(8).toByteArray(), query.value(9).toString()});
     }
     return result;
 }
@@ -613,6 +700,17 @@ QList<PhoneNotification> DeviceRepository::notifications(int limit) const
 bool DeviceRepository::clearNotifications()
 {
     return execute(QStringLiteral("DELETE FROM notifications"));
+}
+
+bool DeviceRepository::dismissNotification(const QString &deviceId, const QString &sourceKey)
+{
+    if (deviceId.isEmpty() || sourceKey.isEmpty() || sourceKey.size() > 512) return false;
+    QSqlQuery query(m_database);
+    query.prepare(QStringLiteral("UPDATE notifications SET dismissed_at = "
+        "strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE device_id = ? AND source_key = ?"));
+    query.addBindValue(deviceId);
+    query.addBindValue(sourceKey);
+    return query.exec() && query.numRowsAffected() > 0;
 }
 
 int DeviceRepository::notificationRetentionDays() const
@@ -858,7 +956,16 @@ QList<ImportedMedia> DeviceRepository::imports(int limit) const
     return result;
 }
 
-bool DeviceRepository::upsertSelectedMedia(const SelectedMedia &media)
+QString DeviceRepository::importedMediaPath(const QString &deviceId, const QString &assetId) const
+{
+    QSqlQuery query(m_database);
+    query.prepare(QStringLiteral("SELECT path FROM imports WHERE device_id = ? AND asset_id = ? ORDER BY imported_at DESC LIMIT 1"));
+    query.addBindValue(deviceId); query.addBindValue(assetId);
+    return query.exec() && query.next() ? query.value(0).toString() : QString();
+}
+
+bool DeviceRepository::upsertSelectedMedia(const SelectedMedia &media,
+    const QString &snapshotId)
 {
     if (!m_database.isOpen() || media.deviceId.isEmpty() || media.assetId.isEmpty()
         || media.fileName.isEmpty() || media.mime.isEmpty() || media.size < 0
@@ -867,13 +974,13 @@ bool DeviceRepository::upsertSelectedMedia(const SelectedMedia &media)
     QSqlQuery query(m_database);
     query.prepare(QStringLiteral("INSERT INTO selected_media "
         "(device_id, asset_id, file_name, mime, size, capture_date, "
-        "thumbnail_jpeg, updated_at) VALUES (?, ?, ?, ?, ?, ?, "
+        "thumbnail_jpeg, updated_at, sync_id) VALUES (?, ?, ?, ?, ?, ?, "
         "CASE WHEN ? = 1 THEN zeroblob(0) ELSE ? END, "
-        "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) "
+        "strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), ?) "
         "ON CONFLICT(device_id, asset_id) DO UPDATE SET "
         "file_name = excluded.file_name, mime = excluded.mime, size = excluded.size, "
         "capture_date = excluded.capture_date, thumbnail_jpeg = excluded.thumbnail_jpeg, "
-        "updated_at = excluded.updated_at"));
+        "updated_at = excluded.updated_at, sync_id = excluded.sync_id"));
     query.addBindValue(media.deviceId);
     query.addBindValue(media.assetId);
     query.addBindValue(media.fileName);
@@ -882,8 +989,24 @@ bool DeviceRepository::upsertSelectedMedia(const SelectedMedia &media)
     query.addBindValue(media.captureDate);
     query.addBindValue(media.thumbnailJpeg.isEmpty() ? 1 : 0);
     query.addBindValue(media.thumbnailJpeg);
+    query.addBindValue(snapshotId.isNull() ? QStringLiteral("") : snapshotId);
     if (query.exec())
         return true;
+    m_error = query.lastError().text();
+    return false;
+}
+
+bool DeviceRepository::finishSelectedMediaSnapshot(const QString &deviceId,
+    const QString &snapshotId)
+{
+    if (!m_database.isOpen() || deviceId.isEmpty() || snapshotId.isEmpty())
+        return false;
+    QSqlQuery query(m_database);
+    query.prepare(QStringLiteral("DELETE FROM selected_media "
+        "WHERE device_id = ? AND sync_id != ?"));
+    query.addBindValue(deviceId);
+    query.addBindValue(snapshotId);
+    if (query.exec()) return true;
     m_error = query.lastError().text();
     return false;
 }
@@ -896,7 +1019,7 @@ QList<SelectedMedia> DeviceRepository::selectedMedia(int offset, int limit) cons
     QSqlQuery query(m_database);
     query.prepare(QStringLiteral("SELECT device_id, asset_id, file_name, mime, size, "
         "COALESCE(capture_date, ''), thumbnail_jpeg, updated_at "
-        "FROM selected_media ORDER BY updated_at DESC, asset_id LIMIT ? OFFSET ?"));
+        "FROM selected_media ORDER BY capture_date DESC, asset_id DESC LIMIT ? OFFSET ?"));
     query.addBindValue(limit);
     query.addBindValue(offset);
     if (!query.exec())
@@ -1089,6 +1212,201 @@ QString DeviceRepository::selectedMediaImportState(const QString &deviceId,
     query.addBindValue(deviceId);
     query.addBindValue(assetId);
     return query.exec() && query.next() ? query.value(0).toString() : QString();
+}
+
+bool DeviceRepository::upsertPhoneContacts(const QString &deviceId,
+    const QString &snapshotId, const QList<PhoneContact> &contacts)
+{
+    if (!m_database.isOpen() || deviceId.isEmpty() || snapshotId.isEmpty()
+        || !m_database.transaction()) return false;
+    QSqlQuery query(m_database);
+    query.prepare(QStringLiteral("INSERT INTO phone_contacts "
+        "(device_id, contact_id, name, numbers_json, sync_id, photo_png) "
+        "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(device_id, contact_id) DO UPDATE SET "
+        "name = excluded.name, numbers_json = excluded.numbers_json, "
+        "sync_id = excluded.sync_id, photo_png = excluded.photo_png"));
+    for (const PhoneContact &contact : contacts) {
+        QJsonArray numbers;
+        for (const QString &number : contact.numbers) numbers.append(number);
+        query.bindValue(0, deviceId);
+        query.bindValue(1, contact.id);
+        query.bindValue(2, contact.name);
+        query.bindValue(3, QString::fromUtf8(
+            QJsonDocument(numbers).toJson(QJsonDocument::Compact)));
+        query.bindValue(4, snapshotId);
+        query.bindValue(5, contact.photoPng);
+        if (!query.exec()) {
+            m_error = query.lastError().text();
+            m_database.rollback();
+            return false;
+        }
+    }
+    if (m_database.commit()) return true;
+    m_error = m_database.lastError().text();
+    return false;
+}
+
+bool DeviceRepository::finishPhoneContactsSnapshot(const QString &deviceId,
+    const QString &snapshotId)
+{
+    if (!m_database.isOpen() || deviceId.isEmpty() || snapshotId.isEmpty())
+        return false;
+    QSqlQuery query(m_database);
+    query.prepare(QStringLiteral("DELETE FROM phone_contacts "
+        "WHERE device_id = ? AND sync_id != ?"));
+    query.addBindValue(deviceId);
+    query.addBindValue(snapshotId);
+    if (query.exec()) return true;
+    m_error = query.lastError().text();
+    return false;
+}
+
+bool DeviceRepository::clearPhoneContacts(const QString &deviceId)
+{
+    if (!m_database.isOpen() || deviceId.isEmpty()) return false;
+    QSqlQuery query(m_database);
+    query.prepare(QStringLiteral("DELETE FROM phone_contacts WHERE device_id = ?"));
+    query.addBindValue(deviceId);
+    if (query.exec()) return true;
+    m_error = query.lastError().text();
+    return false;
+}
+
+QList<PhoneContact> DeviceRepository::phoneContacts(int offset, int limit,
+    const QString &search) const
+{
+    QList<PhoneContact> result;
+    if (!m_database.isOpen() || offset < 0 || limit < 1 || limit > 100
+        || search.size() > 100) return result;
+    QSqlQuery query(m_database);
+    query.prepare(QStringLiteral("SELECT device_id, contact_id, name, numbers_json, photo_png "
+        "FROM phone_contacts WHERE COALESCE(?, '') = '' "
+        "OR instr(lower(name), lower(?)) > 0 "
+        "OR instr(numbers_json, ?) > 0 ORDER BY name COLLATE NOCASE, contact_id "
+        "LIMIT ? OFFSET ?"));
+    query.addBindValue(search);
+    query.addBindValue(search);
+    query.addBindValue(search);
+    query.addBindValue(limit);
+    query.addBindValue(offset);
+    if (!query.exec()) return result;
+    while (query.next()) {
+        QStringList numbers;
+        for (const QJsonValue &number : QJsonDocument::fromJson(
+            query.value(3).toByteArray()).array()) numbers.append(number.toString());
+        result.append({query.value(0).toString(), query.value(1).toString(),
+            query.value(2).toString(), numbers, query.value(4).toByteArray()});
+    }
+    return result;
+}
+
+QVariantList DeviceRepository::dialerContacts(const QString &number) const
+{
+    if (!m_database.isOpen() || dialerDigits(number).size() < 2) return {};
+    QSqlQuery query(m_database);
+    if (!query.exec(QStringLiteral("SELECT device_id, contact_id, name, numbers_json FROM phone_contacts ORDER BY name COLLATE NOCASE, contact_id"))) return {};
+    QVariantList contacts;
+    while (query.next()) {
+        QStringList numbers;
+        for (const auto &value : QJsonDocument::fromJson(query.value(3).toByteArray()).array()) numbers.append(value.toString());
+        contacts.append(QVariantMap{{QStringLiteral("deviceId"), query.value(0)},
+            {QStringLiteral("id"), query.value(1)}, {QStringLiteral("name"), query.value(2)},
+            {QStringLiteral("numbers"), numbers}});
+    }
+    auto matches = dialerSuggestions(contacts, number);
+    for (QVariant &value : matches) {
+        auto contact = value.toMap();
+        QSqlQuery photo(m_database);
+        photo.prepare(QStringLiteral("SELECT photo_png FROM phone_contacts WHERE device_id = ? AND contact_id = ?"));
+        photo.addBindValue(contact.value(QStringLiteral("deviceId"))); photo.addBindValue(contact.value(QStringLiteral("id")));
+        if (photo.exec() && photo.next() && !photo.value(0).toByteArray().isEmpty())
+            contact.insert(QStringLiteral("photoUrl"), QStringLiteral("data:image/png;base64,")
+                + QString::fromLatin1(photo.value(0).toByteArray().toBase64()));
+        value = contact;
+    }
+    return matches;
+}
+
+PhoneContact DeviceRepository::phoneContactForNumber(const QString &number) const
+{
+    // Exact normalized matches only. Ambiguous contacts must not identify a caller.
+    auto normalized = [](QString value) {
+        value.remove(QRegularExpression(QStringLiteral("[ ().-]")));
+        return QRegularExpression(QStringLiteral("^\\+?[0-9]{1,32}$")).match(value).hasMatch() ? value : QString();
+    };
+    const QString key = normalized(number);
+    if (key.isEmpty() || !m_database.isOpen()) return {};
+    QSqlQuery query(m_database);
+    if (!query.exec(QStringLiteral("SELECT device_id, contact_id, name, numbers_json FROM phone_contacts"))) return {};
+    PhoneContact result;
+    while (query.next()) {
+        QStringList numbers;
+        bool match = false;
+        for (const auto &value : QJsonDocument::fromJson(query.value(3).toByteArray()).array()) {
+            numbers.append(value.toString());
+            match |= normalized(value.toString()) == key;
+        }
+        if (!match) continue;
+        if (!result.id.isEmpty()) return {};
+        result = {query.value(0).toString(), query.value(1).toString(), query.value(2).toString(), numbers, {}};
+    }
+    if (!result.id.isEmpty()) {
+        QSqlQuery photo(m_database);
+        photo.prepare(QStringLiteral("SELECT photo_png FROM phone_contacts WHERE device_id = ? AND contact_id = ?"));
+        photo.addBindValue(result.deviceId); photo.addBindValue(result.id);
+        if (photo.exec() && photo.next()) result.photoPng = photo.value(0).toByteArray();
+    }
+    return result;
+}
+
+bool DeviceRepository::replaceRecentPhoneCalls(const QString &deviceId,
+    const QList<RecentPhoneCall> &calls)
+{
+    if (!m_database.isOpen() || deviceId.isEmpty() || !m_database.transaction())
+        return false;
+    QSqlQuery clear(m_database);
+    clear.prepare(QStringLiteral("DELETE FROM recent_phone_calls WHERE device_id = ?"));
+    clear.addBindValue(deviceId);
+    if (!clear.exec()) {
+        m_error = clear.lastError().text();
+        m_database.rollback();
+        return false;
+    }
+    QSqlQuery query(m_database);
+    query.prepare(QStringLiteral("INSERT INTO recent_phone_calls "
+        "(device_id, call_id, name, number, type, at_ms) VALUES (?, ?, ?, ?, ?, ?)"));
+    for (const RecentPhoneCall &call : calls) {
+        query.bindValue(0, deviceId);
+        query.bindValue(1, call.id);
+        query.bindValue(2, call.name);
+        query.bindValue(3, call.number);
+        query.bindValue(4, call.type);
+        query.bindValue(5, call.atMs);
+        if (!query.exec()) {
+            m_error = query.lastError().text();
+            m_database.rollback();
+            return false;
+        }
+    }
+    if (m_database.commit()) return true;
+    m_error = m_database.lastError().text();
+    return false;
+}
+
+QList<RecentPhoneCall> DeviceRepository::recentPhoneCalls(int limit) const
+{
+    QList<RecentPhoneCall> result;
+    if (!m_database.isOpen() || limit < 1 || limit > 100) return result;
+    QSqlQuery query(m_database);
+    query.prepare(QStringLiteral("SELECT device_id, call_id, name, number, type, at_ms "
+        "FROM recent_phone_calls ORDER BY at_ms DESC LIMIT ?"));
+    query.addBindValue(limit);
+    if (!query.exec()) return result;
+    while (query.next()) result.append({query.value(0).toString(),
+        query.value(1).toString(), query.value(2).toString(),
+        query.value(3).toString(), query.value(4).toString(),
+        query.value(5).toLongLong()});
+    return result;
 }
 
 } // namespace linkdeck

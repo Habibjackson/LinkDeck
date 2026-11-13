@@ -1,9 +1,11 @@
 #pragma once
 
 #include <QList>
+#include <QVariantMap>
 #include <QSet>
 #include <QSqlDatabase>
 #include <QString>
+#include <QStringList>
 #include <optional>
 
 namespace linkdeck {
@@ -52,6 +54,8 @@ struct PhoneNotification {
     QString body;
     QString postedAt;
     QString removedAt;
+    QByteArray appIconPng;
+    QString actionsJson = QStringLiteral("[]");
 };
 
 enum class NotificationWriteResult { Error, Unchanged, Changed };
@@ -98,6 +102,23 @@ struct SelectedMediaImportRequest {
     QString errorCode;
 };
 
+struct PhoneContact {
+    QString deviceId;
+    QString id;
+    QString name;
+    QStringList numbers;
+    QByteArray photoPng;
+};
+
+struct RecentPhoneCall {
+    QString deviceId;
+    QString id;
+    QString name;
+    QString number;
+    QString type;
+    qint64 atMs = 0;
+};
+
 enum class TransferOfferResult { Error, Accepted, AlreadyCompleted, Conflict };
 
 class DeviceRepository final {
@@ -114,6 +135,8 @@ public:
     bool addDevice(const Device &device);
     bool revokeDevice(const QString &id);
     bool updateLastSeen(const QString &id);
+    QVariantMap phoneStatus(const QString &id) const;
+    bool savePhoneStatus(const QString &id, const QVariantMap &status);
     bool recordSharedText(const SharedItem &item);
     QList<SharedItem> sharedItems(int limit = 50) const;
     bool clearSharedItems();
@@ -135,6 +158,7 @@ public:
         const QSet<QString> &activeKeys);
     QList<PhoneNotification> notifications(int limit = 100) const;
     bool clearNotifications();
+    bool dismissNotification(const QString &deviceId, const QString &sourceKey);
     int notificationRetentionDays() const;
     bool setNotificationRetentionDays(int days);
     bool pruneNotificationHistory();
@@ -149,7 +173,11 @@ public:
     bool hasImportedHash(const QString &sha256) const;
     bool recordImport(const ImportedMedia &media);
     QList<ImportedMedia> imports(int limit = 100) const;
-    bool upsertSelectedMedia(const SelectedMedia &media);
+    QString importedMediaPath(const QString &deviceId, const QString &assetId) const;
+    bool upsertSelectedMedia(const SelectedMedia &media,
+        const QString &snapshotId = {});
+    bool finishSelectedMediaSnapshot(const QString &deviceId,
+        const QString &snapshotId);
     QList<SelectedMedia> selectedMedia(int offset, int limit) const;
     std::optional<SelectedMedia> selectedMediaById(const QString &deviceId,
         const QString &assetId) const;
@@ -170,6 +198,18 @@ public:
         const QString &requestId, const QString &errorCode);
     QString selectedMediaImportState(const QString &deviceId,
         const QString &assetId) const;
+    bool upsertPhoneContacts(const QString &deviceId, const QString &snapshotId,
+        const QList<PhoneContact> &contacts);
+    bool finishPhoneContactsSnapshot(const QString &deviceId,
+        const QString &snapshotId);
+    bool clearPhoneContacts(const QString &deviceId);
+    QList<PhoneContact> phoneContacts(int offset, int limit,
+        const QString &search = {}) const;
+    PhoneContact phoneContactForNumber(const QString &number) const;
+    QVariantList dialerContacts(const QString &number) const;
+    bool replaceRecentPhoneCalls(const QString &deviceId,
+        const QList<RecentPhoneCall> &calls);
+    QList<RecentPhoneCall> recentPhoneCalls(int limit = 100) const;
 
 private:
     bool initialize();

@@ -3,6 +3,8 @@
 #include <QVariantMap>
 #include <QHash>
 #include <QCoreApplication>
+#include <QCryptographicHash>
+#include <QSaveFile>
 #include <QDBusConnection>
 #include <QDBusInterface>
 #include <QTimer>
@@ -38,17 +40,35 @@ Service::Service(DeviceRepository *repository, NetworkServer *network, QObject *
     m_repository->pruneNotificationHistory();
     m_retentionTimer.start(3600000);
     connect(m_network, &NetworkServer::notificationArrived, this,
-        [](const QString &) {
+        [this](const QString &app, const QString &title, const QString &body,
+            const QByteArray &iconPng) {
+            QString icon = QStringLiteral("phone");
+            if (!iconPng.isEmpty() && m_notificationIcons.isValid()) {
+                const QString path = m_notificationIcons.filePath(
+                    QString::fromLatin1(QCryptographicHash::hash(iconPng,
+                        QCryptographicHash::Sha256).toHex()) + QStringLiteral(".png"));
+                if (!QFileInfo::exists(path)) {
+                    QSaveFile file(path);
+                    if (file.open(QIODevice::WriteOnly)) {
+                        file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+                        if (file.write(iconPng) != iconPng.size() || !file.commit())
+                            file.cancelWriting();
+                    }
+                }
+                if (QFileInfo::exists(path))
+                    icon = QUrl::fromLocalFile(path).toString();
+                const auto files = QDir(m_notificationIcons.path()).entryInfoList(
+                    QDir::Files, QDir::Time);
+                for (int i = 128; i < files.size(); ++i)
+                    QFile::remove(files[i].absoluteFilePath());
+            }
             QDBusInterface notifier(QStringLiteral("org.freedesktop.Notifications"),
                 QStringLiteral("/org/freedesktop/Notifications"),
                 QStringLiteral("org.freedesktop.Notifications"),
                 QDBusConnection::sessionBus());
-            // The lock-screen and desktop environment may show alerts publicly.
-            // Keep message content in the LinkDeck window by default.
             notifier.asyncCallWithArgumentList(QStringLiteral("Notify"), {
-                QStringLiteral("LinkDeck"), 0u, QString(),
-                QStringLiteral("New phone notification"),
-                QStringLiteral("Open LinkDeck to view it"), QStringList{},
+                app, 0u, icon, title.isEmpty() ? app : title,
+                body.toHtmlEscaped(), QStringList{},
                 QVariantMap{}, 5000});
         });
     connect(m_network, &NetworkServer::transfersChanged, this,
@@ -57,6 +77,8 @@ Service::Service(DeviceRepository *repository, NetworkServer *network, QObject *
         &Service::PhotosChanged);
     connect(m_network, &NetworkServer::selectedMediaChanged, this,
         &Service::SelectedMediaChanged);
+    connect(m_network, &NetworkServer::phonePeopleChanged, this,
+        &Service::PhonePeopleChanged);
     connect(m_network, &NetworkServer::outgoingFilesChanged, this,
         &Service::OutgoingFilesChanged);
     connect(m_network, &NetworkServer::outgoingFilesChanged, this,
@@ -115,9 +137,15 @@ QVariantList Service::Devices() const
             {QStringLiteral("platform"), device.platform},
             {QStringLiteral("lastSeen"), device.lastSeen},
             {QStringLiteral("online"), m_network->isConnected(device.id)},
+            {QStringLiteral("phoneState"), m_network->phoneState(device.id)},
         });
     }
     return result;
+}
+
+QString Service::ControlPhone(const QString &deviceId, const QString &action, const QString &value)
+{
+    return m_network->queuePhoneControl(deviceId, action, value);
 }
 
 QVariantList Service::SharedItems() const
@@ -216,6 +244,10 @@ QVariantList Service::Notifications() const
             {QStringLiteral("body"), item.body},
             {QStringLiteral("postedAt"), item.postedAt},
             {QStringLiteral("removedAt"), item.removedAt},
+            {QStringLiteral("actionsJson"), item.removedAt.isEmpty() ? item.actionsJson : QStringLiteral("[]")},
+            {QStringLiteral("iconUrl"), item.appIconPng.isEmpty() ? QString()
+                : QStringLiteral("data:image/png;base64,")
+                    + QString::fromLatin1(item.appIconPng.toBase64())},
         });
     }
     return result;
@@ -232,6 +264,13 @@ bool Service::ClearNotifications()
 int Service::NotificationRetentionDays() const
 {
     return m_repository->notificationRetentionDays();
+}
+
+bool Service::DismissNotification(const QString &deviceId, const QString &sourceKey)
+{
+    const bool dismissed = m_repository->dismissNotification(deviceId, sourceKey);
+    if (dismissed) emit NotificationsChanged();
+    return dismissed;
 }
 
 bool Service::SetNotificationRetentionDays(int days)
@@ -344,6 +383,28 @@ bool Service::ClearTransferHistory()
     return cleared;
 }
 
+QString Service::RequestPhoneSync(const QString &deviceId)
+{
+    return m_network->queuePhoneControl(deviceId, QStringLiteral("sync"), QStringLiteral("all"));
+}
+
+QString Service::InvokeNotificationAction(const QString &deviceId, const QString &sourceKey,
+    const QString &actionId, const QString &text)
+{
+    return m_network->queueNotificationAction(deviceId, sourceKey, actionId, text);
+}
+
+QVariantMap Service::PhotoFile(const QString &deviceId, const QString &assetId) const
+{
+    QVariantMap result{{QStringLiteral("state"), m_repository->selectedMediaImportState(deviceId, assetId)}};
+    const QFileInfo file(m_repository->importedMediaPath(deviceId, assetId));
+    if (!file.isFile() || file.isSymLink()) return result;
+    const QString mime = QMimeDatabase().mimeTypeForFile(file, QMimeDatabase::MatchContent).name();
+    if (mime.startsWith(QLatin1String("image/")) || mime.startsWith(QLatin1String("video/")))
+        result.insert(QStringLiteral("path"), file.absoluteFilePath());
+    return result;
+}
+
 QVariantList Service::Photos() const
 {
     QVariantList result;
@@ -374,7 +435,7 @@ QVariantList Service::Photos() const
 QVariantList Service::SelectedMediaPage(int offset, int limit) const
 {
     QVariantList result;
-    if (offset < 0 || offset > 10000 || limit < 1 || limit > 50)
+    if (offset < 0 || limit < 1 || limit > 50)
         return result;
     QHash<QString, QString> names;
     for (const Device &device : m_repository->devices())
@@ -399,6 +460,62 @@ QVariantList Service::SelectedMediaPage(int offset, int limit) const
             {QStringLiteral("thumbnailUrl"), media.thumbnailJpeg.isEmpty() ? QString()
                 : QStringLiteral("data:image/jpeg;base64,")
                     + QString::fromLatin1(media.thumbnailJpeg.toBase64())},
+        });
+    }
+    return result;
+}
+
+QVariantList Service::PhoneContactsPage(int offset, int limit,
+    const QString &search) const
+{
+    QVariantList result;
+    QHash<QString, QString> names;
+    for (const Device &device : m_repository->devices())
+        names.insert(device.id, device.name);
+    for (const PhoneContact &contact : m_repository->phoneContacts(offset, limit,
+            search.left(100))) {
+        result.append(QVariantMap{
+            {QStringLiteral("id"), contact.id},
+            {QStringLiteral("deviceId"), contact.deviceId},
+            {QStringLiteral("deviceName"), names.value(contact.deviceId)},
+            {QStringLiteral("name"), contact.name},
+            {QStringLiteral("numbers"), contact.numbers},
+            {QStringLiteral("photoUrl"), contact.photoPng.isEmpty() ? QString() : QStringLiteral("data:image/png;base64,") + QString::fromLatin1(contact.photoPng.toBase64())},
+        });
+    }
+    return result;
+}
+
+QVariantList Service::DialerContacts(const QString &number) const
+{
+    return m_repository->dialerContacts(number);
+}
+
+QVariantMap Service::PhoneContactForNumber(const QString &number) const
+{
+    if (number.size() > 64) return {};
+    const auto contact = m_repository->phoneContactForNumber(number);
+    if (contact.id.isEmpty()) return {};
+    return {{QStringLiteral("name"), contact.name},
+        {QStringLiteral("photoUrl"), contact.photoPng.isEmpty() ? QString()
+            : QStringLiteral("data:image/png;base64,") + QString::fromLatin1(contact.photoPng.toBase64())}};
+}
+
+QVariantList Service::RecentPhoneCalls() const
+{
+    QVariantList result;
+    QHash<QString, QString> names;
+    for (const Device &device : m_repository->devices())
+        names.insert(device.id, device.name);
+    for (const RecentPhoneCall &call : m_repository->recentPhoneCalls()) {
+        result.append(QVariantMap{
+            {QStringLiteral("id"), call.id},
+            {QStringLiteral("deviceId"), call.deviceId},
+            {QStringLiteral("deviceName"), names.value(call.deviceId)},
+            {QStringLiteral("name"), call.name},
+            {QStringLiteral("number"), call.number},
+            {QStringLiteral("type"), call.type},
+            {QStringLiteral("atMs"), call.atMs},
         });
     }
     return result;
@@ -492,6 +609,7 @@ bool Service::RevokeDevice(const QString &id)
     emit DevicesChanged();
     emit OutgoingFilesChanged();
     emit TransfersChanged();
+    emit PhonePeopleChanged();
     return true;
 }
 

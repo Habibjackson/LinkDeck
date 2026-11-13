@@ -13,8 +13,14 @@ class ServiceClient final : public QObject {
     Q_OBJECT
     QML_NAMED_ELEMENT(Service)
     QML_SINGLETON
+    Q_PROPERTY(QString syncStatus READ syncStatus NOTIFY stateChanged)
+    Q_PROPERTY(QString notificationActionKey READ notificationActionKey NOTIFY notificationsChanged)
+    Q_PROPERTY(QString notificationActionStatus READ notificationActionStatus NOTIFY notificationsChanged)
+    Q_PROPERTY(bool photoOpening READ photoOpening NOTIFY selectedMediaChanged)
     Q_PROPERTY(bool available READ available NOTIFY stateChanged)
     Q_PROPERTY(QString state READ state NOTIFY stateChanged)
+    Q_PROPERTY(QVariantList deviceInfo READ deviceInfo NOTIFY stateChanged)
+    Q_PROPERTY(QString phoneControlStatus READ phoneControlStatus NOTIFY stateChanged)
     Q_PROPERTY(QString detail READ detail NOTIFY stateChanged)
     Q_PROPERTY(int deviceCount READ deviceCount NOTIFY stateChanged)
     Q_PROPERTY(QAbstractItemModel *devices READ devices CONSTANT)
@@ -32,6 +38,13 @@ class ServiceClient final : public QObject {
     Q_PROPERTY(QString inboxStatus READ inboxStatus NOTIFY transfersChanged)
     Q_PROPERTY(QVariantList photos READ photos NOTIFY photosChanged)
     Q_PROPERTY(QVariantList selectedMedia READ selectedMedia NOTIFY selectedMediaChanged)
+    Q_PROPERTY(QVariantList phoneContacts READ phoneContacts NOTIFY phonePeopleChanged)
+    Q_PROPERTY(QVariantList dialerMatches READ dialerMatches NOTIFY dialerMatchesChanged)
+    Q_PROPERTY(QString dialerQuery READ dialerQuery NOTIFY dialerMatchesChanged)
+    Q_PROPERTY(bool phoneContactsHasMore READ phoneContactsHasMore
+        NOTIFY phonePeopleChanged)
+    Q_PROPERTY(QVariantList recentPhoneCalls READ recentPhoneCalls
+        NOTIFY phonePeopleChanged)
     Q_PROPERTY(bool selectedMediaHasMore READ selectedMediaHasMore
         NOTIFY selectedMediaChanged)
     Q_PROPERTY(QString photoImportStatus READ photoImportStatus
@@ -47,7 +60,14 @@ class ServiceClient final : public QObject {
 
 public:
     explicit ServiceClient(QObject *parent = nullptr);
+    ~ServiceClient() override;
     bool available() const;
+    QString syncStatus() const { return m_syncStatus; }
+    QString notificationActionKey() const { return m_notificationActionKey; }
+    QString notificationActionStatus() const { return m_notificationActionStatus; }
+    bool photoOpening() const { return !m_openPhotoAsset.isEmpty(); }
+    QVariantList deviceInfo() const { return m_deviceInfo; }
+    QString phoneControlStatus() const { return m_phoneControlStatus; }
     QString state() const;
     QString detail() const;
     int deviceCount() const;
@@ -65,6 +85,12 @@ public:
     QString inboxStatus() const;
     QVariantList photos() const;
     QVariantList selectedMedia() const;
+    QVariantList phoneContacts() const;
+    QVariantList dialerMatches() const { return m_dialerMatches; }
+    QString dialerQuery() const { return m_dialerQuery; }
+    Q_INVOKABLE void findDialerContacts(const QString &number);
+    bool phoneContactsHasMore() const;
+    QVariantList recentPhoneCalls() const;
     bool selectedMediaHasMore() const;
     QString photoImportStatus() const;
     QString photoPreviewStatus() const;
@@ -76,6 +102,11 @@ public:
     QString startupStatus() const;
 
     Q_INVOKABLE void refresh();
+    Q_INVOKABLE void syncPhone(const QString &deviceId);
+    Q_INVOKABLE void invokeNotificationAction(const QString &deviceId, const QString &sourceKey, const QString &actionId, const QString &text = {});
+    Q_INVOKABLE void openPhonePhoto(const QString &deviceId, const QString &assetId);
+    Q_INVOKABLE void cancelPhotoOpen();
+    Q_INVOKABLE void controlPhone(const QString &deviceId, const QString &action, const QString &value);
     Q_INVOKABLE void revokeDevice(const QString &id);
     Q_INVOKABLE void beginPairing(const QString &endpointHost = {});
     Q_INVOKABLE void approvePairing();
@@ -86,6 +117,7 @@ public:
     Q_INVOKABLE void queueShare(const QString &deviceId, const QString &text);
     Q_INVOKABLE void clearOutgoingShares();
     Q_INVOKABLE void clearNotifications();
+    Q_INVOKABLE void dismissNotification(const QString &deviceId, const QString &sourceKey);
     Q_INVOKABLE void setNotificationRetentionDays(int days);
     Q_INVOKABLE void approveTransfer(const QString &id);
     Q_INVOKABLE void rejectTransfer(const QString &id);
@@ -97,6 +129,9 @@ public:
     Q_INVOKABLE void queueSelectedMediaPreview(const QString &deviceId,
         const QString &assetId);
     Q_INVOKABLE void loadMoreSelectedMedia();
+    Q_INVOKABLE void searchPhoneContacts(const QString &search);
+    Q_INVOKABLE void refreshPhonePeople();
+    Q_INVOKABLE void loadMorePhoneContacts();
     Q_INVOKABLE void chooseTransferInbox();
     Q_INVOKABLE void resetTransferInbox();
     Q_INVOKABLE void chooseFile(const QString &deviceId);
@@ -106,6 +141,7 @@ public:
     Q_INVOKABLE void quitAll();
 
 signals:
+    void dialerMatchesChanged();
     void stateChanged();
     void pairingChanged();
     void sharedItemsChanged();
@@ -115,14 +151,21 @@ signals:
     void transfersChanged();
     void photosChanged();
     void selectedMediaChanged();
+    void phonePeopleChanged();
     void outgoingFilesChanged();
     void startupChanged();
 
 private slots:
+    void onDevicesChanged();
     void onSelectedMediaChanged();
+    void onPhonePeopleChanged();
 
 private:
     void setOffline();
+    void checkPhotoFile();
+    void finishPhotoOpen(const QString &status);
+    void restoreCache();
+    void saveCache();
     void fetchStatus();
     void fetchDevices();
     void fetchPendingPairing();
@@ -133,13 +176,30 @@ private:
     void fetchTransfers();
     void updateTransferInbox(const QString &path);
     void fetchPhotos();
+    void fetchRecentPhoneCalls();
     void fetchOutgoingFiles();
 
     DeviceListModel m_devices;
+    QVariantList m_deviceInfo;
+    QVariantList m_cachedPhoneContacts;
+    QString m_phoneControlStatus;
+    QString m_cachePath;
+    QTimer m_cacheTimer;
+    QTimer m_dialerSearchTimer;
+    QVariantList m_dialerMatches;
+    QString m_dialerQuery;
+    quint64 m_dialerRequest = 0;
+    bool m_phoneContactsReplacing = false;
+    bool m_selectedMediaReplacing = false;
+    QVariantList m_selectedMediaRefreshBuffer;
+    int m_selectedMediaRefreshTarget = 50;
     QDBusServiceWatcher m_watcher;
     QTimer m_timer;
     QTimer m_invitationTimer;
     bool m_available = false;
+    bool m_statusLoading = false;
+    bool m_devicesLoading = false;
+    quint64 m_serviceEpoch = 0;
     QString m_state = QStringLiteral("offline");
     QString m_detail = QStringLiteral("Background service is not running");
     int m_deviceCount = 0;
@@ -156,9 +216,32 @@ private:
     QString m_inboxStatus;
     QVariantList m_photos;
     QVariantList m_selectedMedia;
+    QVariantList m_phoneContacts;
+    QVariantList m_phoneContactsRefreshBuffer;
+    int m_phoneContactsRefreshTarget = 100;
+    QString m_loadedContactSearch;
+    QVariantList m_recentPhoneCalls;
+    QString m_contactSearch;
+    bool m_phoneContactsHasMore = false;
+    bool m_phoneContactsLoading = false;
+    bool m_phoneContactsRefreshPending = false;
     bool m_selectedMediaHasMore = false;
     bool m_selectedMediaLoading = false;
     bool m_selectedMediaRefreshPending = false;
+    QString m_syncStatus;
+    QString m_syncDevice;
+    QString m_syncVersion;
+    qint64 m_syncDeadline = 0;
+    QString m_notificationActionKey;
+    QString m_notificationActionStatus;
+    QString m_openPhotoDevice;
+    QString m_openPhotoAsset;
+    quint64 m_openPhotoRequest = 0;
+    qint64 m_openPhotoDeadline = 0;
+    bool m_photoFileLoading = false;
+    bool m_photoRequested = false;
+    QTimer m_photoOpenTimer;
+    QTimer m_galleryRefreshTimer;
     QString m_photoImportStatus;
     QString m_photoPreviewStatus;
     QVariantList m_outgoingFiles;
