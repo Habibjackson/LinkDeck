@@ -35,7 +35,7 @@
         android:usesCleartextTraffic="false">
         <activity
             android:name=".MainActivity"
-            android:theme="@android:style/Theme.Material.NoActionBar"
+            android:theme="@style/Theme.LinkDeck"
             android:windowSoftInputMode="adjustResize"
             android:exported="true">
             <intent-filter>
