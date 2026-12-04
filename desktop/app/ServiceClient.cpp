@@ -97,6 +97,9 @@ ServiceClient::ServiceClient(QObject *parent)
     QDBusConnection::sessionBus().connect(QString::fromLatin1(ServiceName),
         QString::fromLatin1(ObjectPath), QString::fromLatin1(ServiceName),
         QStringLiteral("DevicesChanged"), this, SLOT(onDevicesChanged()));
+    QDBusConnection::sessionBus().connect(QString::fromLatin1(ServiceName),
+        QString::fromLatin1(ObjectPath), QString::fromLatin1(ServiceName),
+        QStringLiteral("PendingPairingChanged"), this, SLOT(fetchPendingPairing()));
     connect(&m_watcher, &QDBusServiceWatcher::serviceOwnerChanged, this,
         [this](const QString &, const QString &, const QString &newOwner) {
             ++m_serviceEpoch;
@@ -1087,15 +1090,20 @@ void ServiceClient::fetchPendingPairing()
 {
     if (!m_available)
         return;
+    const quint64 epoch = m_serviceEpoch;
     QDBusInterface service(QString::fromLatin1(ServiceName), QString::fromLatin1(ObjectPath),
         QString::fromLatin1(ServiceName), QDBusConnection::sessionBus());
     auto *watcher = new QDBusPendingCallWatcher(
         service.asyncCall(QStringLiteral("PendingPairing")), this);
-    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher]() {
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher, epoch]() {
         QDBusPendingReply<QVariantMap> reply = *watcher;
         watcher->deleteLater();
-        if (!reply.isError() && m_pendingPairing != reply.value()) {
+        if (epoch == m_serviceEpoch && !reply.isError() && m_pendingPairing != reply.value()) {
             m_pendingPairing = reply.value();
+            if (m_pendingPairing.isEmpty()) {
+                m_invitation.clear();
+                m_invitationTimer.stop();
+            }
             emit pairingChanged();
         }
     });
@@ -1105,19 +1113,27 @@ void ServiceClient::beginPairing(const QString &endpointHost)
 {
     if (!m_available)
         return;
-    m_pairingError.clear();
+    if (!m_pendingPairing.isEmpty()) {
+        m_pairingError = QStringLiteral("Approve or reject the waiting phone first.");
+        emit pairingChanged();
+        return;
+    }
+    const quint64 epoch = m_serviceEpoch;
     QDBusInterface service(QString::fromLatin1(ServiceName), QString::fromLatin1(ObjectPath),
         QString::fromLatin1(ServiceName), QDBusConnection::sessionBus());
     auto *watcher = new QDBusPendingCallWatcher(
         service.asyncCall(QStringLiteral("BeginPairing"), endpointHost), this);
-    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher]() {
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher, epoch]() {
         QDBusPendingReply<QString> reply = *watcher;
         watcher->deleteLater();
-        m_invitation = reply.isError() ? QString() : reply.value();
-        if (m_invitation.isEmpty())
+        if (epoch != m_serviceEpoch) return;
+        if (reply.isError() || reply.value().isEmpty()) {
             m_pairingError = QStringLiteral("Could not create an invitation. Check the service and address.");
-        else
+        } else {
+            m_invitation = reply.value();
+            m_pairingError.clear();
             m_invitationTimer.start(120000);
+        }
         emit pairingChanged();
     });
 }
@@ -1127,21 +1143,22 @@ void ServiceClient::approvePairing()
     const QString id = m_pendingPairing.value(QStringLiteral("requestId")).toString();
     if (!m_available || id.isEmpty())
         return;
+    const quint64 epoch = m_serviceEpoch;
+    const QString invitation = m_invitation;
     QDBusInterface service(QString::fromLatin1(ServiceName), QString::fromLatin1(ObjectPath),
         QString::fromLatin1(ServiceName), QDBusConnection::sessionBus());
     auto *watcher = new QDBusPendingCallWatcher(
         service.asyncCall(QStringLiteral("ApprovePairing"), id), this);
-    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher]() {
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher, epoch, invitation]() {
         QDBusPendingReply<bool> reply = *watcher;
         watcher->deleteLater();
-        if (reply.isError() || !reply.value())
+        if (epoch != m_serviceEpoch) return;
+        if (reply.isError() || !reply.value()) {
             m_pairingError = QStringLiteral("Pairing approval failed or expired.");
-        else
-            m_invitation.clear();
-        if (!reply.isError() && reply.value())
-            m_invitationTimer.stop();
-        m_pendingPairing.clear();
-        emit pairingChanged();
+            emit pairingChanged();
+        } else if (m_invitation == invitation) {
+            clearInvitation();
+        }
         refresh();
     });
 }
@@ -1155,7 +1172,7 @@ void ServiceClient::rejectPairing()
         QString::fromLatin1(ServiceName), QDBusConnection::sessionBus());
     service.asyncCall(QStringLiteral("RejectPairing"), id);
     m_pendingPairing.clear();
-    emit pairingChanged();
+    clearInvitation();
 }
 
 void ServiceClient::clearInvitation()

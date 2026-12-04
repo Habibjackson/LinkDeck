@@ -18,14 +18,20 @@ data class PairingCode(
     }
 
     companion object {
+        private const val LINK_PREFIX = "linkdeck://pair?data="
         private val fingerprintPattern = Regex("[0-9a-f]{64}")
         private val hostPattern = Regex("[A-Za-z0-9.:-]{1,253}")
 
         fun validHost(host: String): Boolean = hostPattern.matches(host)
 
         fun parse(text: String, now: Instant = Instant.now()): PairingCode {
-            require(text.length <= 2048)
-            val json = JSONObject(text)
+            require(text.length <= 4096)
+            val input = text.trim()
+            val invitation = if (input.startsWith(LINK_PREFIX))
+                Base64.getUrlDecoder().decode(input.removePrefix(LINK_PREFIX)).decodeToString()
+            else input
+            require(invitation.length <= 2048)
+            val json = JSONObject(invitation)
             require(json.getInt("v") == 1)
             val host = json.getString("host")
             val port = json.getInt("port")

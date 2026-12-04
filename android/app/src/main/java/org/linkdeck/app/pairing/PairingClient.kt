@@ -18,6 +18,7 @@ import java.net.Socket
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.IOException
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
@@ -416,6 +417,19 @@ class PairingClient {
 
     class PreviewTooLargeException : Exception("Preview exceeds 64 MiB")
 
+    /** The desktop answered with a certificate other than the pinned one. */
+    class DesktopIdentityMismatchException : java.security.cert.CertificateException(
+        "Desktop certificate differs from the pairing invitation")
+
+    companion object {
+        const val IDENTITY_CHANGED_MESSAGE = "Desktop identity changed. Pair again."
+
+        /** TLS wraps trust failures, so the pin mismatch is found in the cause chain. */
+        fun isIdentityMismatch(failure: Throwable): Boolean =
+            generateSequence(failure) { it.cause }.take(8)
+                .any { it is DesktopIdentityMismatchException }
+    }
+
     fun prepareDocument(context: Context, uri: Uri, purpose: String = "file"): PreparedDocument {
         require(purpose == "file" || purpose == "photo" || purpose == "preview")
         val resolver = context.contentResolver
@@ -507,9 +521,15 @@ class PairingClient {
                 .body.getString("savedName")
         }
     }
-    fun enroll(code: PairingCode, phoneName: String, onWaitingApproval: () -> Unit): TrustedDesktop {
+    fun enroll(code: PairingCode, phoneName: String,
+        alternateAddresses: () -> List<PairingCode> = { emptyList() },
+        onWaitingApproval: () -> Unit): TrustedDesktop {
         val name = phoneName.take(80).ifBlank { "Android phone" }
-        return connect(code.host, code.port, code.certificateSha256).use { socket ->
+        val (endpoint, connection) = connectForEnrollment(code, alternateAddresses)
+        return connection.use { socket ->
+            check(Instant.now().isBefore(code.expiresAt)) {
+                "Pairing invitation expired. Create a new one on the desktop."
+            }
             socket.soTimeout = 130_000
             val id = UUID.randomUUID().toString()
             send(socket, EnvelopeCodec.Envelope(
@@ -526,10 +546,34 @@ class PairingClient {
                 throw IllegalStateException(reply.body.optString("message", "Pairing declined"))
             require(reply.kind == "response") { "Unexpected pairing response" }
             val deviceId = UUID.fromString(reply.body.getString("deviceId")).toString()
-            val trusted = TrustedDesktop(deviceId, code.host, code.port, code.certificateSha256)
+            val trusted = TrustedDesktop(deviceId, endpoint.host, endpoint.port, code.certificateSha256)
+            socket.soTimeout = 10_000
             sendHello(socket, deviceId)
             trusted
         }
+    }
+
+    private fun connectForEnrollment(code: PairingCode, alternateAddresses: () -> List<PairingCode>):
+        Pair<PairingCode, SSLSocket> {
+        val firstFailure = try {
+            return code to connect(code.host, code.port, code.certificateSha256)
+        } catch (failure: Exception) {
+            if (failure !is IOException && !isIdentityMismatch(failure)) throw failure
+            failure
+        }
+        // Only retry TLS establishment. Once pair.begin is sent, the desktop owns the request.
+        for (candidate in alternateAddresses().take(8)) {
+            if (candidate.host == code.host && candidate.port == code.port) continue
+            check(Instant.now().isBefore(code.expiresAt)) {
+                "Pairing invitation expired. Create a new one on the desktop."
+            }
+            try {
+                return candidate to connect(candidate.host, candidate.port, code.certificateSha256)
+            } catch (failure: Exception) {
+                if (failure !is IOException && !isIdentityMismatch(failure)) throw failure
+            }
+        }
+        throw firstFailure
     }
 
     fun checkConnection(desktop: TrustedDesktop) {
@@ -651,18 +695,25 @@ class PairingClient {
     private fun connect(host: String, port: Int, fingerprint: String): SSLSocket {
         require(fingerprint.matches(Regex("[0-9a-f]{64}")))
         val context = SSLContext.getInstance("TLSv1.3")
-        context.init(AndroidIdentity.keyManagers(), arrayOf(PinnedTrustManager(fingerprint)), SecureRandom())
+        val trust = PinnedTrustManager(fingerprint)
+        context.init(AndroidIdentity.keyManagers(), arrayOf(trust), SecureRandom())
         val plain = Socket()
         try {
             plain.connect(InetSocketAddress(host, port), 5_000)
-            plain.soTimeout = 10_000
+            // Bounds the handshake only; the session timeout is set below.
+            plain.soTimeout = 5_000
             plain.tcpNoDelay = true
             val socket = context.socketFactory.createSocket(plain, host, port, true) as SSLSocket
             socket.enabledProtocols = arrayOf("TLSv1.3")
             socket.startHandshake()
+            socket.soTimeout = 10_000
             return socket
         } catch (failure: Exception) {
             plain.close()
+            // Closing a rejected handshake can end in a timeout that hides the
+            // rejection, so the trust manager's own verdict decides.
+            if (trust.mismatched && !isIdentityMismatch(failure))
+                throw DesktopIdentityMismatchException().apply { initCause(failure) }
             throw failure
         }
     }
@@ -677,6 +728,9 @@ class PairingClient {
     }
 
     private class PinnedTrustManager(private val expected: String) : X509TrustManager {
+        @Volatile var mismatched = false
+            private set
+
         override fun checkClientTrusted(chain: Array<out X509Certificate>, authType: String) =
             throw UnsupportedOperationException("Client verification is not used here")
 
@@ -686,8 +740,9 @@ class PairingClient {
             val actual = MessageDigest.getInstance("SHA-256").digest(chain[0].encoded)
                 .joinToString("") { "%02x".format(it) }
             val matched = MessageDigest.isEqual(actual.toByteArray(), expected.toByteArray())
-            require(matched) {
-                "Desktop certificate differs from the pairing invitation"
+            if (!matched) {
+                mismatched = true
+                throw DesktopIdentityMismatchException()
             }
         }
 

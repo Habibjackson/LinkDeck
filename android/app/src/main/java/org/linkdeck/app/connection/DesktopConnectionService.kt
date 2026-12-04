@@ -30,8 +30,6 @@ import org.linkdeck.app.pairing.SelectedMediaCatalog
 import org.linkdeck.app.pairing.TrustedDesktop
 import org.linkdeck.app.pairing.TrustedDesktopStore
 import java.util.concurrent.Executors
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.SSLSocket
@@ -45,6 +43,11 @@ class DesktopConnectionService : Service() {
     private val syncWorker = Executors.newSingleThreadExecutor()
     private val controlWorker = Executors.newSingleThreadExecutor()
     private val connectionGeneration = AtomicInteger()
+    // Stays set between retries so the reason is not replaced by "Reconnecting".
+    @Volatile private var identityChanged = false
+    @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
+    private val retryWake = Object()
+    private val reconnectRequests = AtomicInteger()
     @Volatile private var controlSocket: SSLSocket? = null
     @Volatile private var syncError = ""
     @Volatile private var syncVersion = ""
@@ -98,7 +101,14 @@ class DesktopConnectionService : Service() {
                 stopSelf()
                 return START_NOT_STICKY
             }
-            socket?.close()
+            identityChanged = false
+            val previousSocket = synchronized(retryWake) {
+                val previous = socket
+                reconnectRequests.incrementAndGet()
+                retryWake.notifyAll()
+                previous
+            }
+            runCatching { previousSocket?.close() }
         }
         if (intent?.action == ACTION_SYNC && running.get()) {
             TrustedDesktopStore(this).current()?.let(::schedulePhoneDataSync)
@@ -113,6 +123,7 @@ class DesktopConnectionService : Service() {
         val store = TrustedDesktopStore(this)
         var delaySeconds = 2L
         while (running.get()) {
+            val reconnectRequest = reconnectRequests.get()
             val desktop = store.current()
             if (desktop == null) {
                 stopSelf()
@@ -121,10 +132,14 @@ class DesktopConnectionService : Service() {
             try {
                 connectWithRediscovery(client, store, desktop).use { connected ->
                     socket = connected
+                    if (reconnectRequests.get() != reconnectRequest) return@use
+                    val activeDesktop = store.current() ?: return@use
+                    if (activeDesktop.deviceId != desktop.deviceId
+                        || activeDesktop.certificateSha256 != desktop.certificateSha256) return@use
                     val generation = connectionGeneration.incrementAndGet()
-                    controlWorker.execute { controlLoop(store.current() ?: desktop, generation) }
-                    val activeDesktop = store.current() ?: desktop
+                    controlWorker.execute { controlLoop(activeDesktop, generation) }
                     delaySeconds = 2
+                    identityChanged = false
                     updateNotification("Connected to desktop")
                     synchronized(SelectedMediaCatalog.syncLock) {
                         val catalog = SelectedMediaCatalog(this)
@@ -169,9 +184,15 @@ class DesktopConnectionService : Service() {
             } catch (_: InterruptedException) {
                 break
             } catch (failure: Exception) {
-                if (running.get()) {
-                    Log.w("LinkDeckConnection", "Desktop session ended: ${failure.javaClass.simpleName}")
-                    updateNotification("Reconnecting to desktop")
+                if (running.get() && reconnectRequests.get() == reconnectRequest) {
+                    Log.w("LinkDeckConnection", "Desktop session ended: ${describe(failure)}")
+                    if (failure is DesktopIdentityChangedException) {
+                        // Retrying cannot fix a changed identity, so say so and slow down.
+                        identityChanged = true
+                        delaySeconds = 30
+                    }
+                    updateNotification(if (identityChanged)
+                        PairingClient.IDENTITY_CHANGED_MESSAGE else "Reconnecting to desktop")
                 }
             } finally {
                 connectionGeneration.incrementAndGet()
@@ -180,11 +201,19 @@ class DesktopConnectionService : Service() {
             }
             if (!running.get()) break
             try {
-                Thread.sleep(delaySeconds * 1000)
+                // A reconnect request, such as a fresh pairing, ends the wait early.
+                synchronized(retryWake) {
+                    if (reconnectRequests.get() == reconnectRequest)
+                        retryWake.wait(delaySeconds * 1000)
+                }
             } catch (_: InterruptedException) {
                 break
             }
-            delaySeconds = (delaySeconds * 2).coerceAtMost(8)
+            delaySeconds = when {
+                reconnectRequests.get() != reconnectRequest -> 2
+                identityChanged -> 30
+                else -> (delaySeconds * 2).coerceAtMost(8)
+            }
         }
     }
 
@@ -362,60 +391,63 @@ class DesktopConnectionService : Service() {
             client.reportSelectedMediaUnavailable(desktop, requestId, code)
     }
 
+    /** Raised when every reachable desktop presents a certificate other than the pinned one. */
+    private class DesktopIdentityChangedException(cause: Throwable) :
+        Exception(PairingClient.IDENTITY_CHANGED_MESSAGE, cause)
+
     private fun connectWithRediscovery(client: PairingClient,
         store: TrustedDesktopStore, desktop: TrustedDesktop): SSLSocket {
-        try {
-            return client.openSession(desktop)
-        } catch (originalFailure: Exception) {
-            updateNotification("Looking for desktop on this network")
-            val candidates = discoverCandidates()
-            for (candidate in candidates.take(8)) {
-                if (candidate.host == desktop.host && candidate.port == desktop.port)
-                    continue
-                val updated = desktop.copy(host = candidate.host, port = candidate.port)
-                try {
-                    val socket = client.openSession(updated)
-                    if (!store.updateEndpoint(desktop, updated.host, updated.port)) {
-                        socket.close()
-                        throw IllegalStateException("Paired desktop changed during discovery")
-                    }
-                    return socket
-                } catch (_: Exception) {
-                    // DNS-SD only locates candidates. The pinned TLS handshake
-                    // and hello determine whether one is the trusted desktop.
-                }
+        // An address from an earlier network only times out, so look for the
+        // desktop first and keep the saved address as the fallback.
+        val savedIsLocal = LocalNetworks.contains(desktop.host)
+        var savedFailure: Exception? = null
+        if (savedIsLocal) {
+            try {
+                return client.openSession(desktop)
+            } catch (failure: Exception) {
+                Log.w("LinkDeckConnection",
+                    "Saved desktop address failed: ${describe(failure)}")
+                savedFailure = failure
             }
-            throw originalFailure
+        } else {
+            Log.i("LinkDeckConnection",
+                "Saved desktop address is not on a local network; discovering first")
         }
+        if (!identityChanged) updateNotification("Looking for desktop on this network")
+        val candidates = DesktopDiscovery.findNearby(this)
+        for (candidate in candidates.take(8)) {
+            if (savedIsLocal && candidate.host == desktop.host && candidate.port == desktop.port)
+                continue
+            val updated = desktop.copy(host = candidate.host, port = candidate.port)
+            try {
+                val socket = client.openSession(updated)
+                if (!store.updateEndpoint(desktop, updated.host, updated.port)) {
+                    socket.close()
+                    throw IllegalStateException("Paired desktop changed during discovery")
+                }
+                return socket
+            } catch (failure: Exception) {
+                // DNS-SD only locates candidates. The pinned TLS handshake
+                // and hello determine whether one is the trusted desktop.
+                Log.w("LinkDeckConnection",
+                    "Discovered desktop rejected: ${describe(failure)}")
+            }
+        }
+        // A route to the saved address can exist even when it is outside a directly attached subnet.
+        val failure = savedFailure ?: try {
+            return client.openSession(desktop)
+        } catch (failure: Exception) {
+            failure
+        }
+        if (PairingClient.isIdentityMismatch(failure)) throw DesktopIdentityChangedException(failure)
+        throw failure
     }
 
-    private fun discoverCandidates(): List<DesktopDiscovery.Candidate> {
-        val found = mutableListOf<DesktopDiscovery.Candidate>()
-        val firstResult = CountDownLatch(1)
-        val mainHandler = Handler(Looper.getMainLooper())
-        val browser = DesktopDiscovery(this) { candidates ->
-            synchronized(found) {
-                found.clear()
-                found.addAll(candidates)
-            }
-            if (candidates.isNotEmpty()) firstResult.countDown()
-        }
-        try {
-            mainHandler.post {
-                try {
-                    browser.start()
-                } catch (failure: RuntimeException) {
-                    Log.w("LinkDeckConnection", "Discovery unavailable: ${failure.javaClass.simpleName}")
-                    firstResult.countDown()
-                }
-            }
-            firstResult.await(6, TimeUnit.SECONDS)
-            if (synchronized(found) { found.isNotEmpty() }) Thread.sleep(750)
-            return synchronized(found) { found.toList() }
-        } finally {
-            mainHandler.post { browser.stop() }
-        }
-    }
+    /** Class names and fixed messages only: addresses stay out of the log. */
+    private fun describe(failure: Throwable): String =
+        if (PairingClient.isIdentityMismatch(failure)) "certificate pin mismatch"
+        else generateSequence(failure) { it.cause }.take(4)
+            .joinToString(" <- ") { it.javaClass.simpleName }
 
     private fun updateNotification(message: String) {
         getSystemService(NotificationManager::class.java)

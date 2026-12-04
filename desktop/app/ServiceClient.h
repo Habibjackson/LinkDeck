@@ -157,6 +157,7 @@ signals:
 
 private slots:
     void onDevicesChanged();
+    void fetchPendingPairing();
     void onSelectedMediaChanged();
     void onPhonePeopleChanged();
 
@@ -168,7 +169,6 @@ private:
     void saveCache();
     void fetchStatus();
     void fetchDevices();
-    void fetchPendingPairing();
     void fetchSharedItems();
     void fetchOutgoingShares();
     void fetchNotifications();

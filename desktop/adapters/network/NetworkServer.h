@@ -5,7 +5,7 @@
 #include "Envelope.h"
 #include "SafeFileReceiver.h"
 
-#include <QDateTime>
+#include <QDeadlineTimer>
 #include <QElapsedTimer>
 #include <QTimer>
 #include <QFile>
@@ -133,7 +133,7 @@ private:
     QSet<QString> m_photoHashesInProgress;
     QString m_certificateSha256;
     QByteArray m_token;
-    QDateTime m_expiresAt;
+    QDeadlineTimer m_invitationDeadline;
     QSslSocket *m_pendingSocket = nullptr;
     QString m_pendingRequestId;
     QString m_pendingName;

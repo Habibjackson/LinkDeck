@@ -39,13 +39,13 @@ import org.linkdeck.app.pairing.PhoneSaveDestination
 import org.linkdeck.app.pairing.TrustedDesktopStore
 import org.linkdeck.app.notifications.LinkDeckNotificationListener
 import org.linkdeck.app.notifications.NotificationPreferences
-import java.util.Base64
 import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var scroll: ScrollView
     private lateinit var shareCard: LinearLayout
+    private lateinit var connectCard: LinearLayout
     private lateinit var candidates: TextView
     private lateinit var discovery: DesktopDiscovery
     private lateinit var trustedStore: TrustedDesktopStore
@@ -110,7 +110,7 @@ class MainActivity : Activity() {
         }
         column.addView(candidates)
 
-        val connectCard = addCard(screen, "Connect to PC")
+        connectCard = addCard(screen, "Connect to PC")
         column = connectCard
 
         discovery = DesktopDiscovery(this) { found ->
@@ -212,32 +212,55 @@ class MainActivity : Activity() {
             text = "Pair with desktop"
             setOnClickListener {
                 if (!localNetworkReady()) return@setOnClickListener
+                val override = manualAddress
                 val invitation = try {
                     val parsed = PairingCode.parse(pairingText.text.toString())
-                    manualAddress?.let { parsed.withHost(it) } ?: parsed
+                    override?.let { parsed.withHost(it) } ?: parsed
                 } catch (_: Exception) {
-                    status.text = "Invalid or expired pairing invitation"
+                    status.text = "Invalid or expired pairing invitation. Create a new one on the desktop."
                     return@setOnClickListener
                 }
+                isEnabled = false
                 status.text = "Connecting securely to desktop…"
                 worker.execute {
                     try {
-                        val trusted = PairingClient().enroll(invitation, Build.MODEL) {
+                        val trusted = PairingClient().enroll(invitation, Build.MODEL, alternateAddresses = {
+                            if (override != null) emptyList() else {
+                                runOnUiThread { status.text = "Looking for the desktop on Wi-Fi…" }
+                                DesktopDiscovery.findNearby(this@MainActivity).map { candidate ->
+                                    invitation.copy(host = candidate.host, port = candidate.port)
+                                }
+                            }
+                        }) {
                             runOnUiThread {
                                 status.text = "Check the desktop and approve this phone"
                             }
                         }
                         trustedStore.save(trusted)
                         runOnUiThread {
-                            status.text = "Paired and authenticated with desktop"
+                            pairingText.text.clear()
                             candidates.visibility = View.GONE
-                            startBackgroundConnection()
+                            try {
+                                startBackgroundConnection(reconnect = true)
+                                status.text = "Paired and authenticated with desktop"
+                            } catch (_: RuntimeException) {
+                                status.text = "Paired with desktop. Tap Keep connected to start the background connection."
+                            }
                         }
                     } catch (failure: Exception) {
                         Log.e("LinkDeckPairing", "Enrollment failed", failure)
                         runOnUiThread {
-                            status.text = "Pairing failed: ${failure.message ?: "connection error"}"
+                            val reason = when {
+                                PairingClient.isIdentityMismatch(failure) ->
+                                    "Desktop identity differs from the invitation. Scan a fresh invitation from your desktop."
+                                failure is java.io.EOFException ->
+                                    "The desktop closed the pairing connection. Create a new invitation and try again."
+                                else -> "Pairing failed: ${failure.message ?: "connection error"}"
+                            }
+                            status.text = reason
                         }
+                    } finally {
+                        runOnUiThread { isEnabled = true }
                     }
                 }
             }
@@ -1048,11 +1071,15 @@ class MainActivity : Activity() {
         if (intent.action != Intent.ACTION_VIEW || intent.data?.scheme != "linkdeck"
             || intent.data?.host != "pair") return
         try {
-            val encoded = intent.data?.getQueryParameter("data") ?: return
-            require(encoded.length <= 4096)
-            val decoded = String(Base64.getUrlDecoder().decode(encoded), Charsets.UTF_8)
-            PairingCode.parse(decoded)
-            pairingText.setText(decoded)
+            val invitation = intent.dataString ?: return
+            PairingCode.parse(invitation)
+            pairingText.setText(invitation)
+            val screen = scroll.getChildAt(0) as LinearLayout
+            if (screen.indexOfChild(connectCard) != 1) {
+                screen.removeView(connectCard)
+                screen.addView(connectCard, 1)
+            }
+            scroll.post { scroll.scrollTo(0, 0) }
             status.text = "Invitation received. Tap Pair with desktop."
         } catch (_: Exception) {
             status.text = "Invalid or expired pairing link"
@@ -1064,12 +1091,14 @@ class MainActivity : Activity() {
         val permission = "android.permission.ACCESS_LOCAL_NETWORK"
         if (checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) return true
         requestPermissions(arrayOf(permission), 1001)
-        status.text = "Local-network permission is needed for discovery"
+        status.text = "Local-network permission is needed to connect to your PC"
         return false
     }
 
-    private fun startBackgroundConnection() {
-        startForegroundService(Intent(this, DesktopConnectionService::class.java))
+    private fun startBackgroundConnection(reconnect: Boolean = false) {
+        val service = Intent(this, DesktopConnectionService::class.java)
+        if (reconnect) service.action = DesktopConnectionService.ACTION_RECONNECT
+        startForegroundService(service)
     }
 
     override fun onRequestPermissionsResult(
@@ -1078,7 +1107,7 @@ class MainActivity : Activity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == 1001) {
             status.text = if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED)
-                "Local-network permission granted; tap Find nearby desktops"
+                "Local-network permission granted. Retry the connection."
             else "Local-network access denied; enable it in Android settings"
         } else if (requestCode == REQUEST_MEDIA_PERMISSION) {
             val library = PhoneMediaLibrary(this)

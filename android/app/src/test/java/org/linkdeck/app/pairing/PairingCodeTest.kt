@@ -15,8 +15,11 @@ class PairingCodeTest {
             .put("token", Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(16)))
             .put("expiresAt", now.plusSeconds(120).toString())
         assertEquals(45123, PairingCode.parse(json.toString(), now).port)
+        val link = "linkdeck://pair?data=" + Base64.getUrlEncoder().withoutPadding()
+            .encodeToString(json.toString().encodeToByteArray())
+        assertEquals(PairingCode.parse(json.toString(), now), PairingCode.parse(" $link\n", now))
         assertThrows(IllegalArgumentException::class.java) {
-            PairingCode.parse(json.toString(), now.plusSeconds(121))
+            PairingCode.parse(link, now.plusSeconds(121))
         }
     }
 }

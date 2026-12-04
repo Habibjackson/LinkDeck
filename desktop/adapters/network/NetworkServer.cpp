@@ -3,6 +3,7 @@
 #include <QCryptographicHash>
 #include <QBuffer>
 #include <QDate>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -42,7 +43,7 @@ NetworkServer::NetworkServer(DeviceRepository *repository, QObject *parent,
     connect(&m_presenceTimer, &QTimer::timeout, this, [this]() {
         for (QSslSocket *socket : m_sessions.keys()) {
             const auto session = m_sessions.value(socket);
-            if (m_clock.elapsed() - session.lastActivity > 65000
+            if (socket != m_pendingSocket && m_clock.elapsed() - session.lastActivity > 65000
                 && !session.transferReceiving && !session.outgoingSource) socket->abort();
         }
         emit devicesChanged();
@@ -241,7 +242,9 @@ QString NetworkServer::beginPairing(const QString &endpointHost)
     if (RAND_bytes(reinterpret_cast<unsigned char *>(token.data()), int(token.size())) != 1)
         return {};
     m_token = token;
-    m_expiresAt = QDateTime::currentDateTimeUtc().addSecs(120);
+    constexpr int invitationLifetimeMs = 120000;
+    m_invitationDeadline = QDeadlineTimer(invitationLifetimeMs, Qt::PreciseTimer);
+    const auto expiresAt = QDateTime::currentDateTimeUtc().addMSecs(invitationLifetimeMs);
     const QJsonObject invitation{
         {QStringLiteral("v"), 1},
         {QStringLiteral("host"), host},
@@ -250,7 +253,7 @@ QString NetworkServer::beginPairing(const QString &endpointHost)
         {QStringLiteral("token"),
             QString::fromLatin1(m_token.toBase64(QByteArray::Base64UrlEncoding
                 | QByteArray::OmitTrailingEquals))},
-        {QStringLiteral("expiresAt"), m_expiresAt.toString(Qt::ISODateWithMs)},
+        {QStringLiteral("expiresAt"), expiresAt.toString(Qt::ISODateWithMs)},
     };
     return QString::fromUtf8(QJsonDocument(invitation).toJson(QJsonDocument::Compact));
 }
@@ -269,7 +272,7 @@ void NetworkServer::clearInvitation()
 {
     m_token.fill('\0');
     m_token.clear();
-    m_expiresAt = {};
+    m_invitationDeadline = {};
     m_pendingSocket = nullptr;
     m_pendingRequestId.clear();
     m_pendingName.clear();
@@ -280,7 +283,7 @@ void NetworkServer::clearInvitation()
 bool NetworkServer::approvePairing(const QString &requestId)
 {
     if (!m_pendingSocket || requestId != m_pendingRequestId
-        || QDateTime::currentDateTimeUtc() >= m_expiresAt) {
+        || m_invitationDeadline.hasExpired()) {
         return false;
     }
     QSslSocket *socket = m_pendingSocket;
@@ -292,6 +295,8 @@ bool NetworkServer::approvePairing(const QString &requestId)
             m_pendingPlatform, session.fingerprint, {}})) {
         sendError(socket, requestId, QStringLiteral("CONFLICT"),
             QStringLiteral("Cannot save trusted device"));
+        clearInvitation();
+        socket->disconnectFromHost();
         return false;
     }
     session.deviceId = deviceId;
@@ -777,10 +782,11 @@ void NetworkServer::handleFrame(QSslSocket *socket, const protocol::Envelope &fr
     }
     if (!session.helloReceived && frame.kind == QLatin1String("request")
         && frame.operation == QLatin1String("pair.begin")) {
-        if (m_token.size() != 16 || m_pendingSocket
-            || QDateTime::currentDateTimeUtc() >= m_expiresAt) {
-            sendError(socket, frame.id, QStringLiteral("UNAUTHORIZED"),
-                QStringLiteral("Pairing invitation is unavailable"));
+        const qint64 remaining = m_invitationDeadline.remainingTime();
+        if (m_token.size() != 16 || remaining <= 0 || m_pendingSocket) {
+            sendError(socket, frame.id, QStringLiteral("UNAUTHORIZED"), m_pendingSocket
+                    ? QStringLiteral("A phone is already waiting for approval on the desktop.")
+                    : QStringLiteral("Pairing invitation is unavailable. Create a new one on the desktop."));
             socket->disconnectFromHost();
             return;
         }
@@ -793,7 +799,7 @@ void NetworkServer::handleFrame(QSslSocket *socket, const protocol::Envelope &fr
                 m_token.constData(), 16) != 0 || name.isEmpty() || name.size() > 80
             || (platform != QLatin1String("android") && platform != QLatin1String("ios"))) {
             sendError(socket, frame.id, QStringLiteral("UNAUTHORIZED"),
-                QStringLiteral("Invalid pairing invitation"));
+                QStringLiteral("Invalid pairing invitation. Use the latest invitation shown on the desktop."));
             socket->disconnectFromHost();
             return;
         }
@@ -802,10 +808,10 @@ void NetworkServer::handleFrame(QSslSocket *socket, const protocol::Envelope &fr
         m_pendingName = name;
         m_pendingPlatform = platform;
         emit pendingPairingChanged();
-        QTimer::singleShot(120000, socket, [this, socket]() {
+        QTimer::singleShot(int(remaining), Qt::PreciseTimer, socket, [this, socket]() {
             if (m_pendingSocket == socket) {
                 sendError(socket, m_pendingRequestId, QStringLiteral("RETRY_LATER"),
-                    QStringLiteral("Pairing approval expired"));
+                    QStringLiteral("Pairing approval expired. Create a new invitation on the desktop."));
                 clearInvitation();
                 socket->disconnectFromHost();
             }
@@ -814,7 +820,7 @@ void NetworkServer::handleFrame(QSslSocket *socket, const protocol::Envelope &fr
     }
     if (!session.authenticated) {
         sendError(socket, frame.id, QStringLiteral("UNAUTHORIZED"),
-            QStringLiteral("Pairing invitation is unavailable"));
+            QStringLiteral("Pairing invitation is unavailable. Create a new one on the desktop."));
         socket->disconnectFromHost();
         return;
     }
