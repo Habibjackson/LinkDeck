@@ -63,6 +63,9 @@ internal class MobileLayout(activity: Activity, navigate: (MobilePage) -> Unit, 
         setPadding(dp(16), dp(5), dp(16), dp(5))
         setBackgroundColor(AppStyle.surface)
     }
+    private val navigationDivider = View(context).apply { setBackgroundColor(AppStyle.border) }
+    private var keyboardVisible = false
+    private var pairingOnly = false
     private val tabs = listOf(
         Triple(MobilePage.HOME, "Home", MobileIcon.HOME),
         Triple(MobilePage.TRANSFERS, "Transfers", MobileIcon.TRANSFERS),
@@ -102,8 +105,7 @@ internal class MobileLayout(activity: Activity, navigate: (MobilePage) -> Unit, 
         root.addView(feedback, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
             setMargins(dp(20), dp(4), dp(20), dp(8))
         })
-        root.addView(View(context).apply { setBackgroundColor(AppStyle.border) },
-            LinearLayout.LayoutParams(MATCH_PARENT, dp(1)))
+        root.addView(navigationDivider, LinearLayout.LayoutParams(MATCH_PARENT, dp(1)))
         root.addView(navigation)
         if (Build.VERSION.SDK_INT >= 30) installInsets(activity)
     }
@@ -121,13 +123,16 @@ internal class MobileLayout(activity: Activity, navigate: (MobilePage) -> Unit, 
         pages.addView(scroll, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
     }
 
-    fun show(page: MobilePage, activeTab: Int) {
+    fun show(page: MobilePage, activeTab: Int, pairingOnly: Boolean) {
+        this.pairingOnly = pairingOnly
         for ((key, scroll) in scrolls) scroll.visibility = if (key == page) View.VISIBLE else View.GONE
         feedback.visibility = View.GONE
-        brandIcon.visibility = if (page.isDetail) View.GONE else View.VISIBLE
-        back.visibility = if (page.isDetail) View.VISIBLE else View.GONE
-        headerTitle.text = if (page.isDetail) page.title else "LinkDeck"
-        headerTitle.isAccessibilityHeading = page.isDetail
+        val detail = page.isDetail && !pairingOnly
+        brandIcon.visibility = if (detail) View.GONE else View.VISIBLE
+        back.visibility = if (detail) View.VISIBLE else View.GONE
+        headerTitle.text = if (detail) page.title else "LinkDeck"
+        headerTitle.isAccessibilityHeading = detail
+        updateNavigationVisibility()
         tabs.forEachIndexed { index, (button, icon) ->
             val selected = index == activeTab
             val color = if (selected) AppStyle.accent else AppStyle.muted
@@ -148,6 +153,11 @@ internal class MobileLayout(activity: Activity, navigate: (MobilePage) -> Unit, 
         scrolls.getValue(page).scrollTo(0, 0)
     }
 
+    private fun updateNavigationVisibility() {
+        navigation.visibility = if (pairingOnly || keyboardVisible) View.GONE else View.VISIBLE
+        navigationDivider.visibility = navigation.visibility
+    }
+
     @TargetApi(30)
     private fun installInsets(activity: Activity) {
         activity.window.setDecorFitsSystemWindows(false)
@@ -155,7 +165,8 @@ internal class MobileLayout(activity: Activity, navigate: (MobilePage) -> Unit, 
             val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
             val ime = insets.getInsets(WindowInsets.Type.ime())
             view.setPadding(bars.left, bars.top, bars.right, maxOf(bars.bottom, ime.bottom))
-            navigation.visibility = if (insets.isVisible(WindowInsets.Type.ime())) View.GONE else View.VISIBLE
+            keyboardVisible = insets.isVisible(WindowInsets.Type.ime())
+            updateNavigationVisibility()
             insets
         }
     }

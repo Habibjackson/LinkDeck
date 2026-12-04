@@ -33,6 +33,7 @@ class NetworkPairingTest : public QObject {
 private slots:
     void pairsOnlyAfterDesktopApprovalAndRevokes();
     void rejectsIncorrectToken();
+    void manualCodeSharesTheInvitationAndRequiresApproval();
     void rePairsAlreadyTrustedPhoneWithFreshInvitation();
     void importsAuthorizedMediaAndRejectsDuplicate();
     void acceptsOnlyBoundedSelectedMediaMetadata();
@@ -463,6 +464,71 @@ void NetworkPairingTest::rejectsIncorrectToken()
     client.write(protocol::encodeFrame(request));
     QTRY_VERIFY_WITH_TIMEOUT(client.state() == QAbstractSocket::UnconnectedState, 3000);
     QCOMPARE(repository.devices().size(), 0);
+}
+
+void NetworkPairingTest::manualCodeSharesTheInvitationAndRequiresApproval()
+{
+    DeviceRepository repository(QStringLiteral(":memory:"));
+    QString error;
+    const auto desktop = generateDesktopIdentity(&error);
+    const auto phone = generateDesktopIdentity(&error);
+    QVERIFY(desktop.has_value());
+    QVERIFY(phone.has_value());
+    NetworkServer server(&repository);
+    QVERIFY2(server.start(*desktop, &error, 0), qPrintable(error));
+    const QString localhost = QStringLiteral("127.0.0.1");
+    const QJsonObject invitation = QJsonDocument::fromJson(server.beginPairing(localhost).toUtf8()).object();
+    const QString code = invitation.value(QStringLiteral("manualCode")).toString();
+    QCOMPARE(code.size(), 29);
+    constexpr QByteArrayView alphabet("0123456789ABCDEFGHJKMNPQRSTVWXYZ");
+    QByteArray decoded;
+    quint32 bits = 0;
+    int available = 0;
+    for (char symbol : code.toLatin1()) {
+        if (symbol == '-')
+            continue;
+        const qsizetype digit = alphabet.indexOf(symbol);
+        QVERIFY(digit >= 0);
+        bits = (bits << 5) | quint32(digit);
+        available += 5;
+        if (available >= 8) {
+            available -= 8;
+            decoded.append(char((bits >> available) & 255));
+        }
+    }
+    QCOMPARE(decoded.size(), 15);
+    QCOMPARE(decoded.left(10).toHex(), desktop->certificateSha256.toLatin1().left(20));
+    const QByteArray token = QByteArray::fromBase64(invitation.value(QStringLiteral("token"))
+        .toString().toLatin1(), QByteArray::Base64UrlEncoding);
+    QCOMPARE(decoded.mid(10), token.left(5));
+
+    protocol::Envelope request = pairingRequest(invitation);
+    request.body.remove(QStringLiteral("token"));
+    QByteArray wrongToken = decoded.mid(10);
+    wrongToken[0] ^= 1;
+    request.body.insert(QStringLiteral("manualToken"), QString::fromLatin1(wrongToken.toBase64(
+        QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals)));
+    QSslSocket wrong;
+    configureClient(wrong, *phone);
+    wrong.connectToHostEncrypted(localhost, server.port());
+    QTRY_VERIFY_WITH_TIMEOUT(wrong.isEncrypted(), 5000);
+    wrong.write(protocol::encodeFrame(request));
+    QTRY_COMPARE_WITH_TIMEOUT(wrong.state(), QAbstractSocket::UnconnectedState, 3000);
+    QVERIFY(server.pendingPairing().isEmpty());
+
+    request.body.insert(QStringLiteral("manualToken"), QString::fromLatin1(decoded.mid(10).toBase64(
+        QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals)));
+    QSslSocket client;
+    configureClient(client, *phone);
+    client.connectToHostEncrypted(localhost, server.port());
+    QTRY_VERIFY_WITH_TIMEOUT(client.isEncrypted(), 5000);
+    client.write(protocol::encodeFrame(request));
+    QTRY_COMPARE_WITH_TIMEOUT(server.pendingPairing().value(QStringLiteral("requestId")).toString(),
+        request.id, 3000);
+    QVERIFY(repository.devices().isEmpty());
+    QVERIFY(server.approvePairing(request.id));
+    QCOMPARE(repository.devices().size(), 1);
+    QVERIFY(server.pendingPairing().isEmpty());
 }
 
 void NetworkPairingTest::rePairsAlreadyTrustedPhoneWithFreshInvitation()

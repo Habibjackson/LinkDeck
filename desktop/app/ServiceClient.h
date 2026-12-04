@@ -25,6 +25,7 @@ class ServiceClient final : public QObject {
     Q_PROPERTY(int deviceCount READ deviceCount NOTIFY stateChanged)
     Q_PROPERTY(QAbstractItemModel *devices READ devices CONSTANT)
     Q_PROPERTY(QString invitation READ invitation NOTIFY pairingChanged)
+    Q_PROPERTY(QString manualPairingCode READ manualPairingCode NOTIFY pairingChanged)
     Q_PROPERTY(QVariantMap pendingPairing READ pendingPairing NOTIFY pairingChanged)
     Q_PROPERTY(QString pairingError READ pairingError NOTIFY pairingChanged)
     Q_PROPERTY(QVariantList sharedItems READ sharedItems NOTIFY sharedItemsChanged)
@@ -73,6 +74,7 @@ public:
     int deviceCount() const;
     QAbstractItemModel *devices();
     QString invitation() const;
+    QString manualPairingCode() const;
     QVariantMap pendingPairing() const;
     QString pairingError() const;
     QVariantList sharedItems() const;
@@ -109,6 +111,7 @@ public:
     Q_INVOKABLE void controlPhone(const QString &deviceId, const QString &action, const QString &value);
     Q_INVOKABLE void revokeDevice(const QString &id);
     Q_INVOKABLE void beginPairing(const QString &endpointHost = {});
+    Q_INVOKABLE void copyPairingCode() const;
     Q_INVOKABLE void approvePairing();
     Q_INVOKABLE void rejectPairing();
     Q_INVOKABLE void clearInvitation();

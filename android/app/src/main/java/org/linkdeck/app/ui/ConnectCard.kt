@@ -11,13 +11,16 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import org.linkdeck.app.connection.DesktopConnectionService
 import org.linkdeck.app.discovery.DesktopDiscovery
+import org.linkdeck.app.pairing.ManualPairingCode
 import org.linkdeck.app.pairing.PairingClient
 import org.linkdeck.app.pairing.PairingCode
+import org.linkdeck.app.pairing.TrustedDesktop
 
 /** Finds a desktop, pairs with it, and verifies or updates its address. */
-internal class ConnectCard(private val host: ScreenHost, private val pairingComplete: () -> Unit) {
+internal class ConnectCard(private val host: ScreenHost, openScanner: () -> Unit,
+    private val pairingComplete: () -> Unit) {
     private val context = host.activity
-    val card: LinearLayout = AppStyle.card(context, "Pairing invitation")
+    val card: LinearLayout = AppStyle.card(context, "Connect to your PC")
     private val candidates = TextView(context).apply { visibility = View.GONE }
     private val discovery = DesktopDiscovery(context) { found ->
         host.activity.runOnUiThread {
@@ -32,12 +35,25 @@ internal class ConnectCard(private val host: ScreenHost, private val pairingComp
         setSingleLine(true)
     }
     private val pairingText = EditText(context).apply {
-        hint = "Paste invitation"
+        hint = "Pairing code"
         inputType = android.text.InputType.TYPE_CLASS_TEXT or
-            android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+            android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS or
             android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-        minLines = 2
-        maxLines = 4
+        setSingleLine(true)
+    }
+    private val codeForm = AppStyle.verticalList(context).apply {
+        setPadding(0, AppStyle.dp(context, 12), 0, 0)
+    }
+    private val codeToggle: Button
+    private val scan = Button(context).apply {
+        text = "Scan QR code"
+        tag = AppStyle.PRIMARY_ACTION_TAG
+        setOnClickListener { openScanner() }
+    }
+    private val submit = Button(context).apply {
+        text = "Pair with PC"
+        tag = AppStyle.PRIMARY_ACTION_TAG
+        setOnClickListener { pair(pairingText.text.toString()) }
     }
     private val updateAddress = Button(context).apply {
         text = "Update saved PC address"
@@ -46,16 +62,14 @@ internal class ConnectCard(private val host: ScreenHost, private val pairingComp
 
     init {
         card.addView(TextView(context).apply {
-            text = "In LinkDeck on your PC, choose Pair a phone. Scan the QR code with your camera or paste the invitation below."
-            setPadding(0, 0, 0, AppStyle.dp(context, 12))
+            text = "Open LinkDeck on your PC and choose Android. Scan the QR code or enter the pairing code shown there."
+            setPadding(0, 0, 0, AppStyle.dp(context, 8))
         })
-        card.addView(pairingText, ViewGroup.LayoutParams.MATCH_PARENT,
+        card.addView(scan)
+        codeForm.addView(pairingText, ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT)
-        card.addView(Button(context).apply {
-            text = "Pair with PC"
-            tag = AppStyle.PRIMARY_ACTION_TAG
-            setOnClickListener { pair(this) }
-        })
+        codeForm.addView(submit)
+        codeToggle = AppStyle.disclosure(card, "Enter pairing code", "Hide pairing code", codeForm)
         val advanced = AppStyle.verticalList(context).apply {
             setPadding(0, AppStyle.dp(context, 12), 0, 0)
             addView(manualHost, ViewGroup.LayoutParams.MATCH_PARENT,
@@ -81,7 +95,12 @@ internal class ConnectCard(private val host: ScreenHost, private val pairingComp
 
     /** Fills in an invitation that arrived through a linkdeck:// link. */
     fun showInvitation(text: String) {
+        if (codeForm.visibility != View.VISIBLE) codeToggle.performClick()
         pairingText.setText(text)
+    }
+
+    fun acceptScan(text: String) {
+        pair(text, fromScanner = true)
     }
 
     fun stopDiscovery() {
@@ -142,35 +161,57 @@ internal class ConnectCard(private val host: ScreenHost, private val pairingComp
         }
     }
 
-    private fun pair(button: Button) {
-        if (!host.localNetworkReady()) return
+    private fun pair(text: String, fromScanner: Boolean = false) {
+        if (!scan.isEnabled || !host.localNetworkReady()) return
         val override = manualHost.text.toString().trim().ifEmpty { null }
         if (override != null && !PairingCode.validHost(override)) {
             host.showStatus("Enter a valid PC address or leave the address blank")
             return
         }
-        val invitation = try {
-            val parsed = PairingCode.parse(pairingText.text.toString())
-            override?.let { parsed.withHost(it) } ?: parsed
-        } catch (_: Exception) {
-            host.showStatus("Invalid or expired pairing invitation. Create a new one on the desktop.")
-            return
+        val input = text.trim()
+        val isInvitation = fromScanner || input.startsWith("linkdeck://") || input.startsWith('{')
+        if (isInvitation) {
+            val invitation = try {
+                val parsed = PairingCode.parse(input)
+                override?.let { parsed.withHost(it) } ?: parsed
+            } catch (_: Exception) {
+                host.showStatus("Invalid or expired invitation. Create a new one on your PC.")
+                return
+            }
+            enroll { client, wait ->
+                client.enroll(invitation, Build.MODEL, alternateAddresses = {
+                    if (override != null) emptyList() else discover().map { (address, port) ->
+                        invitation.copy(host = address, port = port)
+                    }
+                }, onWaitingApproval = wait)
+            }
+        } else {
+            val code = try {
+                ManualPairingCode.parse(input)
+            } catch (_: IllegalArgumentException) {
+                host.showStatus("Enter the 24-character pairing code shown on your PC")
+                return
+            }
+            enroll { client, wait ->
+                val addresses = if (override == null) discover() else listOf(override to 24801)
+                client.enrollManual(code, Build.MODEL, addresses, wait)
+            }
         }
-        button.isEnabled = false
-        host.showStatus("Connecting securely to desktop…")
+    }
+
+    private fun discover(): List<Pair<String, Int>> {
+        host.activity.runOnUiThread { host.showStatus("Looking for your PC on the local network…") }
+        return DesktopDiscovery.findNearby(context).map { candidate -> candidate.host to candidate.port }
+    }
+
+    private fun enroll(action: (PairingClient, () -> Unit) -> TrustedDesktop) {
+        scan.isEnabled = false
+        submit.isEnabled = false
+        host.showStatus("Connecting securely to your PC…")
         host.runInBackground {
             try {
-                val trusted = PairingClient().enroll(invitation, Build.MODEL, alternateAddresses = {
-                    if (override != null) emptyList() else {
-                        host.activity.runOnUiThread { host.showStatus("Looking for the desktop on Wi-Fi…") }
-                        DesktopDiscovery.findNearby(context).map { candidate ->
-                            invitation.copy(host = candidate.host, port = candidate.port)
-                        }
-                    }
-                }) {
-                    host.activity.runOnUiThread {
-                        host.showStatus("Check the desktop and approve this phone")
-                    }
+                val trusted = action(PairingClient()) {
+                    host.activity.runOnUiThread { host.showStatus("Approve this phone in LinkDeck on your PC") }
                 }
                 host.trustedStore.save(trusted)
                 host.activity.runOnUiThread {
@@ -197,7 +238,10 @@ internal class ConnectCard(private val host: ScreenHost, private val pairingComp
                     host.showStatus(reason)
                 }
             } finally {
-                host.activity.runOnUiThread { button.isEnabled = true }
+                host.activity.runOnUiThread {
+                    scan.isEnabled = true
+                    submit.isEnabled = true
+                }
             }
         }
     }

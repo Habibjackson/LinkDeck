@@ -2,12 +2,20 @@ package org.linkdeck.app.pairing
 
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertThrows
 import org.junit.Test
 import java.time.Instant
 import java.util.Base64
 
 class PairingCodeTest {
+    @Test fun decodesGroupedManualPairingCode() {
+        val code = ManualPairingCode.parse(" ooog-4or4 0m30-e209-185g-r38e ")
+        assertEquals("00010203040506070809", code.fingerprintPrefix)
+        assertArrayEquals(byteArrayOf(10, 11, 12, 13, 14), code.token)
+        assertThrows(IllegalArgumentException::class.java) { ManualPairingCode.parse("123456") }
+    }
+
     @Test fun acceptsOnlyShortLivedInvitations() {
         val now = Instant.parse("2026-10-25T00:00:00Z")
         val json = JSONObject().put("v", 1).put("host", "192.168.1.12")

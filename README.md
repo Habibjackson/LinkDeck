@@ -74,8 +74,16 @@ cmake --build build --target linkdeck_qmllint
 
 Run `build/desktop/daemon/linkdeckd` in a graphical session, then
 `build/desktop/app/linkdeck`. The UI speaks to the daemon over the user session
-D-Bus. Closing the window does not stop the daemon. The desktop QR code opens
-LinkDeck on Android; users can also paste the invitation text in the phone app.
+D-Bus. Closing the window does not stop the daemon.
+
+On first launch, LinkDeck opens to pairing. On the PC, choose **Android** to
+display a QR code and a 24-character pairing code. On Android, open LinkDeck
+and tap **Scan QR code** or **Enter pairing code**. Keep both devices on the
+same local network, then confirm the phone’s name and click **Approve** on
+the PC. The codes expire after two minutes. The desktop includes an **iPhone
+(iOS)** option for a compatible companion. This repository ships the Android
+app.
+
 Use Ctrl+1 through Ctrl+4 to open Calls, Photos, Contacts, and Files. The
 folder button opens transfers, and the gear opens Settings and paired devices.
 Home and the separate Notifications page have been removed; notifications stay

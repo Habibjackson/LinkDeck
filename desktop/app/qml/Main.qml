@@ -21,6 +21,7 @@ Window {
     property bool trayAvailable: false
     property string pendingRevokeId: ""
     property bool pairingOpen: false
+    readonly property bool needsPairing: Service.deviceCount === 0
     property bool fileSendOpen: false
     property bool initialLoading: true
     readonly property bool compact: width < 1300
@@ -214,22 +215,27 @@ Window {
 
     Shortcut {
         sequence: "Ctrl+1"
+        enabled: !root.needsPairing && !root.pairingOpen
         onActivated: root.page = 5
     }
     Shortcut {
         sequence: "Ctrl+2"
+        enabled: !root.needsPairing && !root.pairingOpen
         onActivated: root.page = 3
     }
     Shortcut {
         sequence: "Ctrl+3"
+        enabled: !root.needsPairing && !root.pairingOpen
         onActivated: root.page = 6
     }
     Shortcut {
         sequence: "Ctrl+4"
+        enabled: !root.needsPairing && !root.pairingOpen
         onActivated: root.page = 2
     }
     Shortcut {
         sequence: "Ctrl+5"
+        enabled: !root.needsPairing && !root.pairingOpen
         onActivated: root.page = 8
     }
 
@@ -267,6 +273,8 @@ Window {
 
         RowLayout {
             id: appScene
+            visible: !root.needsPairing
+            enabled: !root.pairingOpen
             anchors.fill: parent
             anchors.topMargin: windowChrome.height
             spacing: 0
@@ -485,7 +493,6 @@ Window {
                                     current: true
                                     onClicked: {
                                         root.pairingOpen = true;
-                                        Service.beginPairing("");
                                     }
                                 }
                                 PhoneActions {
@@ -1588,7 +1595,6 @@ Window {
                                                     current: true
                                                     onClicked: {
                                                         root.pairingOpen = true;
-                                                        Service.beginPairing("");
                                                     }
                                                 }
                                                 ListView {
@@ -1910,12 +1916,18 @@ Window {
         id: callWindow
     }
 
-    PairingDialog {
+    Loader {
         anchors.fill: parent
-        visible: root.pairingOpen
-        backdropSource: scene
+        anchors.topMargin: windowChrome.height
+        active: root.needsPairing || root.pairingOpen
         z: 9
-        onClosed: root.pairingOpen = false
+        sourceComponent: Component {
+            PairingDialog {
+                onboarding: root.needsPairing
+                backdropSource: scene
+                onClosed: root.pairingOpen = false
+            }
+        }
     }
 
     Loader {

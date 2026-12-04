@@ -15,15 +15,15 @@ internal fun pageHeading(context: Context, title: String) =
         setPadding(0, AppStyle.dp(context, 10), 0, AppStyle.dp(context, 18))
     }
 
-internal class HomeScreen(context: Context, openPairing: () -> Unit, openConnection: () -> Unit,
+internal class HomeScreen(context: Context, openConnection: () -> Unit,
     openTransfers: (receiving: Boolean) -> Unit) {
     val content = AppStyle.verticalList(context)
-    private val title = AppStyle.label(context, size = 23f, color = AppStyle.onHero, medium = true)
+    private val title = AppStyle.label(context, "PC paired", 23f, AppStyle.onHero, medium = true)
     private val detail = AppStyle.label(context, size = 14f, color = AppStyle.onHeroMuted)
-    private var paired = false
     private val action = Button(context).apply {
+        text = "Manage connection"
         tag = AppStyle.PRIMARY_ACTION_TAG
-        setOnClickListener { if (paired) openConnection() else openPairing() }
+        setOnClickListener { openConnection() }
     }
     private val quickActions = AppStyle.verticalList(context).apply {
         addView(AppStyle.label(context, "Quick actions", 18f, AppStyle.text, medium = true).apply {
@@ -65,30 +65,15 @@ internal class HomeScreen(context: Context, openPairing: () -> Unit, openConnect
         content.addView(quickActions)
     }
 
-    fun update(isPaired: Boolean, keepConnected: Boolean) {
-        paired = isPaired
-        title.text = if (paired) "PC paired" else "Ready to pair"
-        detail.text = when {
-            !paired -> "Create a pairing invitation in LinkDeck on your PC to get started."
-            keepConnected -> "Keep connected is on. LinkDeck reconnects in the background."
-            else -> "Keep connected is off. You can still send and receive on demand."
-        }
-        action.text = if (paired) "Manage connection" else "Pair a PC"
-        quickActions.visibility = if (paired) View.VISIBLE else View.GONE
+    fun update(keepConnected: Boolean) {
+        detail.text = if (keepConnected) "Keep connected is on. LinkDeck reconnects in the background."
+            else "Keep connected is off. You can still send and receive on demand."
     }
 }
 
 internal class TransferScreen(context: Context, share: ShareCard, files: DesktopFilesCard,
-    openPairing: () -> Unit, onTabChange: () -> Unit) {
+    onTabChange: () -> Unit) {
     val content = AppStyle.verticalList(context)
-    private val unpaired = AppStyle.card(context).apply {
-        addView(AppStyle.label(context, "Pair a PC to send or receive."))
-        addView(Button(context).apply {
-            text = "Pair a PC"
-            setOnClickListener { openPairing() }
-        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        AppStyle.styleTree(this)
-    }
     private val sending = share.card
     private val receiving = AppStyle.verticalList(context).apply {
         addView(files.card)
@@ -126,14 +111,9 @@ internal class TransferScreen(context: Context, share: ShareCard, files: Desktop
                 addView(button, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
             }
         })
-        content.addView(unpaired)
         content.addView(sending)
         content.addView(receiving)
         show(false)
-    }
-
-    fun update(isPaired: Boolean) {
-        unpaired.visibility = if (isPaired) View.GONE else View.VISIBLE
     }
 
     fun show(receive: Boolean) {

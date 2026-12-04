@@ -1,5 +1,6 @@
 package org.linkdeck.app
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -10,6 +11,8 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.LinearLayout
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
+import com.journeyapps.barcodescanner.ScanIntentResult
+import com.journeyapps.barcodescanner.ScanOptions
 import org.linkdeck.app.connection.DesktopConnectionService
 import org.linkdeck.app.pairing.PairingCode
 import org.linkdeck.app.pairing.PhoneMediaLibrary
@@ -43,6 +46,7 @@ class MainActivity : Activity(), ScreenHost {
     private lateinit var connectionSettings: ConnectionSettingsCard
     private lateinit var connectCard: ConnectCard
     private var page = MobilePage.HOME
+    private var shareAfterPairing = false
     private val backStack = ArrayDeque<MobilePage>()
     private var backCallback: OnBackInvokedCallback? = null
     private lateinit var wallpaperCard: WallpaperCard
@@ -65,9 +69,12 @@ class MainActivity : Activity(), ScreenHost {
         window.navigationBarColor = AppStyle.surface
         setContentView(layout.root)
 
-        connectCard = ConnectCard(this) {
+        connectCard = ConnectCard(this, ::openPairingScanner) {
             refreshConnection()
-            if (page == MobilePage.PAIRING) navigate(MobilePage.HOME)
+            if (shareAfterPairing) {
+                shareAfterPairing = false
+                openTransfers(false)
+            } else if (page == MobilePage.PAIRING) navigate(MobilePage.HOME)
         }
         photosCard = PhotosCard(this)
         peopleCard = PeopleCard(this)
@@ -77,9 +84,8 @@ class MainActivity : Activity(), ScreenHost {
         desktopFilesCard = DesktopFilesCard(this)
         connectionSettings = ConnectionSettingsCard(this, { navigate(MobilePage.PAIRING) },
             connectCard::checkConnection, ::refreshConnection)
-        home = HomeScreen(this, { navigate(MobilePage.PAIRING) }, { navigate(MobilePage.CONNECTION) },
-            ::openTransfers)
-        transfers = TransferScreen(this, shareCard, desktopFilesCard, { navigate(MobilePage.PAIRING) }) {
+        home = HomeScreen(this, { navigate(MobilePage.CONNECTION) }, ::openTransfers)
+        transfers = TransferScreen(this, shareCard, desktopFilesCard) {
             layout.showStatus("")
             layout.scrollToTop(MobilePage.TRANSFERS)
         }
@@ -100,6 +106,7 @@ class MainActivity : Activity(), ScreenHost {
             ?.let(backStack::addAll)
         transfers.show(savedInstanceState?.getBoolean("receiving") ?: false)
         savedInstanceState?.getString("draft")?.let(shareCard::showSharedText)
+        shareAfterPairing = savedInstanceState?.getBoolean("shareAfterPairing") ?: false
         refreshConnection()
         showPage(savedInstanceState?.getString("page")?.let(MobilePage::valueOf) ?: MobilePage.HOME)
         if (savedInstanceState == null || page == MobilePage.PAIRING) readPairingLink(intent)
@@ -121,16 +128,19 @@ class MainActivity : Activity(), ScreenHost {
     }
 
     private fun showPage(destination: MobilePage) {
-        if (page != destination) {
+        val pairingOnly = trustedStore.current() == null
+        val target = if (pairingOnly) MobilePage.PAIRING else destination
+        if (pairingOnly) backStack.clear()
+        if (page != target) {
             currentFocus?.clearFocus()
             getSystemService(InputMethodManager::class.java)
                 .hideSoftInputFromWindow(layout.root.windowToken, 0)
             if (page == MobilePage.PAIRING) connectCard.stopDiscovery()
         }
-        page = destination
+        page = target
         if (page == MobilePage.NOTIFICATIONS) notificationsCard.refresh()
         if (page == MobilePage.CONNECTION) connectionSettings.update()
-        layout.show(page, activeTab = backStack.firstOrNull()?.tab ?: page.tab)
+        layout.show(page, activeTab = backStack.firstOrNull()?.tab ?: page.tab, pairingOnly = pairingOnly)
         if (Build.VERSION.SDK_INT >= 33) updateBackCallback()
     }
 
@@ -147,7 +157,7 @@ class MainActivity : Activity(), ScreenHost {
 
     @android.annotation.TargetApi(33)
     private fun updateBackCallback() {
-        if (page == MobilePage.HOME) {
+        if (page == MobilePage.HOME || trustedStore.current() == null) {
             backCallback?.let(onBackInvokedDispatcher::unregisterOnBackInvokedCallback)
             backCallback = null
         } else if (backCallback == null) {
@@ -159,7 +169,8 @@ class MainActivity : Activity(), ScreenHost {
 
     @Deprecated("System back uses OnBackInvokedCallback on Android 13 and later")
     override fun onBackPressed() {
-        if (page == MobilePage.HOME) super.onBackPressed() else goBack()
+        if (page == MobilePage.HOME || trustedStore.current() == null) super.onBackPressed()
+        else goBack()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -168,6 +179,7 @@ class MainActivity : Activity(), ScreenHost {
         outState.putStringArrayList("backStack", ArrayList(backStack.map { it.name }))
         outState.putBoolean("receiving", transfers.isReceiving)
         outState.putString("draft", shareCard.draftText())
+        outState.putBoolean("shareAfterPairing", shareAfterPairing)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -182,6 +194,31 @@ class MainActivity : Activity(), ScreenHost {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == RequestCodes.SAVE_FOLDER && resultCode == RESULT_OK)
             desktopFilesCard.onSaveFolderChosen(data)
+        if (requestCode == RequestCodes.PAIRING_SCAN) {
+            val contents = ScanIntentResult.parseActivityResult(resultCode, data).contents ?: return
+            connectCard.acceptScan(contents)
+        }
+    }
+
+    private fun openPairingScanner() {
+        if (!localNetworkReady()) return
+        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.CAMERA), RequestCodes.CAMERA_PERMISSION)
+        } else launchPairingScanner()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun launchPairingScanner() {
+        val scanner = ScanOptions()
+            .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+            .setPrompt("Scan the LinkDeck QR code on your PC")
+            .setBeepEnabled(false)
+            .setOrientationLocked(false)
+        try {
+            startActivityForResult(scanner.createScanIntent(this), RequestCodes.PAIRING_SCAN)
+        } catch (_: RuntimeException) {
+            showStatus("Could not open the camera. Enter the pairing code shown on your PC.")
+        }
     }
 
     override fun onResume() {
@@ -206,6 +243,10 @@ class MainActivity : Activity(), ScreenHost {
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         when (requestCode) {
+            RequestCodes.CAMERA_PERMISSION -> {
+                if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) launchPairingScanner()
+                else showStatus("Camera access is off. You can enter the pairing code instead.")
+            }
             RequestCodes.LOCAL_NETWORK -> showStatus(
                 if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED)
                     "Local-network permission granted. Retry the connection."
@@ -297,10 +338,10 @@ class MainActivity : Activity(), ScreenHost {
 
     private fun refreshConnection() {
         val paired = trustedStore.current() != null
-        home.update(paired, trustedStore.autoConnectEnabled())
-        transfers.update(paired)
+        home.update(trustedStore.autoConnectEnabled())
         connectionSettings.update()
         connectCard.update(paired)
+        if (!paired && page != MobilePage.PAIRING) showPage(MobilePage.PAIRING)
     }
 
     /** True when a paired desktop should be reconnected without asking. */
@@ -316,11 +357,14 @@ class MainActivity : Activity(), ScreenHost {
         val uris = sharedUris(intent)
         val clipCount = intent.clipData?.itemCount ?: 0
         val shared = uris.filter { it.scheme == "content" }.take(ShareCard.MAX_SHARED_ITEMS)
-        if (open && (text != null || shared.isNotEmpty())) openTransfers(false)
+        if (open && (text != null || shared.isNotEmpty())) {
+            shareAfterPairing = trustedStore.current() == null
+            if (!shareAfterPairing) openTransfers(false)
+        }
         if (open && text != null) {
             if (text.toByteArray(Charsets.UTF_8).size <= ShareCard.MAX_TEXT_BYTES) {
                 shareCard.showSharedText(text)
-                showStatus("Review the text, then tap Send to PC")
+                if (!shareAfterPairing) showStatus("Review the text, then tap Send to PC")
             } else showStatus("Shared text is too large")
         }
         if (shared.isNotEmpty()) {
@@ -328,6 +372,7 @@ class MainActivity : Activity(), ScreenHost {
             if (open && (clipCount > ShareCard.MAX_SHARED_ITEMS || uris.size > ShareCard.MAX_SHARED_ITEMS))
                 showStatus("Only the first 20 items can be sent at once")
         }
+        if (open && shareAfterPairing) showStatus("Pair a PC to continue sharing")
     }
 
     /** Collects the distinct URIs of a share from its clip data and stream extra. */

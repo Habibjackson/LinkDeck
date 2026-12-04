@@ -108,7 +108,7 @@ class DesktopConnectionService : Service() {
                 retryWake.notifyAll()
                 previous
             }
-            runCatching { previousSocket?.close() }
+            closeInBackground(previousSocket)
         }
         if (intent?.action == ACTION_SYNC && running.get()) {
             TrustedDesktopStore(this).current()?.let(::schedulePhoneDataSync)
@@ -482,13 +482,21 @@ class DesktopConnectionService : Service() {
         contentResolver.unregisterContentObserver(changes)
         running.set(false)
         connectionGeneration.incrementAndGet()
-        runCatching { controlSocket?.close() }
+        closeInBackground(socket, controlSocket)
         controlWorker.shutdownNow()
-        socket?.close()
         worker.shutdownNow()
         importWorker.shutdownNow()
         syncWorker.shutdownNow()
         super.onDestroy()
+    }
+
+    private fun closeInBackground(vararg connections: SSLSocket?) {
+        val open = connections.filterNotNull()
+        if (open.isEmpty()) return
+        // Closing TLS can write a close-notify record.
+        kotlin.concurrent.thread(name = "LinkDeck socket cleanup", isDaemon = true) {
+            open.forEach { runCatching { it.close() } }
+        }
     }
 
     companion object {

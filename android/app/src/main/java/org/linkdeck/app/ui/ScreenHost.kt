@@ -34,4 +34,6 @@ internal object RequestCodes {
     const val CONTACTS_PERMISSION = 2006
     const val CALLS_PERMISSION = 2007
     const val WALLPAPER_PERMISSION = 2008
+    const val PAIRING_SCAN = 2009
+    const val CAMERA_PERMISSION = 2010
 }

@@ -230,6 +230,25 @@ QString NetworkServer::suggestedHost()
     return {};
 }
 
+static QString manualPairingCode(const QString &fingerprint, const QByteArray &token)
+{
+    constexpr char alphabet[] = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    // Pack an 80-bit certificate pin and a 40-bit invitation secret into 24 symbols.
+    const QByteArray bytes = QByteArray::fromHex(fingerprint.toLatin1()).left(10) + token.left(5);
+    QByteArray code;
+    for (qsizetype offset = 0; offset < bytes.size(); offset += 5) {
+        quint64 block = 0;
+        for (qsizetype index = offset; index < offset + 5; ++index)
+            block = (block << 8) | static_cast<unsigned char>(bytes.at(index));
+        for (int shift = 35; shift >= 0; shift -= 5) {
+            if (code.size() % 5 == 4)
+                code.append('-');
+            code.append(alphabet[(block >> shift) & 31]);
+        }
+    }
+    return QString::fromLatin1(code);
+}
+
 QString NetworkServer::beginPairing(const QString &endpointHost)
 {
     if (!m_server.isListening() || m_pendingSocket)
@@ -250,6 +269,7 @@ QString NetworkServer::beginPairing(const QString &endpointHost)
         {QStringLiteral("host"), host},
         {QStringLiteral("port"), int(m_server.serverPort())},
         {QStringLiteral("certificateSha256"), m_certificateSha256},
+        {QStringLiteral("manualCode"), manualPairingCode(m_certificateSha256, m_token)},
         {QStringLiteral("token"),
             QString::fromLatin1(m_token.toBase64(QByteArray::Base64UrlEncoding
                 | QByteArray::OmitTrailingEquals))},
@@ -790,13 +810,17 @@ void NetworkServer::handleFrame(QSslSocket *socket, const protocol::Envelope &fr
             socket->disconnectFromHost();
             return;
         }
-        const QString encodedToken = frame.body.value(QStringLiteral("token")).toString();
+        const bool manual = frame.body.contains(QStringLiteral("manualToken"));
+        const QString encodedToken = frame.body.value(manual ? QStringLiteral("manualToken")
+                                                           : QStringLiteral("token")).toString();
         const QByteArray submitted = QByteArray::fromBase64(encodedToken.toLatin1(),
             QByteArray::Base64UrlEncoding | QByteArray::AbortOnBase64DecodingErrors);
+        const qsizetype tokenSize = manual ? 5 : m_token.size();
         const QString name = frame.body.value(QStringLiteral("name")).toString();
         const QString platform = frame.body.value(QStringLiteral("platform")).toString();
-        if (submitted.size() != 16 || CRYPTO_memcmp(submitted.constData(),
-                m_token.constData(), 16) != 0 || name.isEmpty() || name.size() > 80
+        if (submitted.size() != tokenSize || (manual && frame.body.contains(QStringLiteral("token")))
+            || CRYPTO_memcmp(submitted.constData(), m_token.constData(), size_t(tokenSize)) != 0
+            || name.isEmpty() || name.size() > 80
             || (platform != QLatin1String("android") && platform != QLatin1String("ios"))) {
             sendError(socket, frame.id, QStringLiteral("UNAUTHORIZED"),
                 QStringLiteral("Invalid pairing invitation. Use the latest invitation shown on the desktop."));

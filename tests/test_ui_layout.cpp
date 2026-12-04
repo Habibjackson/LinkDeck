@@ -22,10 +22,16 @@ class LayoutPhoneService : public QObject {
 public:
     QVariantList contacts, media, notifications;
     bool online = true;
+    bool hasPhone = true;
+    int invitations = 0;
     QVariantMap state{{"controlsReady", true}, {"battery", 83}, {"sound", "normal"}, {"mediaEnabled", true}};
 public slots:
-    QVariantMap Status() { return {{"state", "ready"}, {"deviceCount", 1}}; }
-    QVariantList Devices() { return {QVariantMap{{"id", "phone"}, {"name", "My Android phone"}, {"platform", "Android"}, {"online", online}, {"phoneState", state}, {"lastSeen", "2026-11-13T08:00:00Z"}}}; }
+    QVariantMap Status() { return {{"state", "ready"}, {"deviceCount", hasPhone ? 1 : 0}}; }
+    QVariantList Devices() { return hasPhone ? QVariantList{QVariantMap{{"id", "phone"}, {"name", "My Android phone"}, {"platform", "Android"}, {"online", online}, {"phoneState", state}, {"lastSeen", "2026-11-13T08:00:00Z"}}} : QVariantList{}; }
+    QString BeginPairing(const QString &) {
+        ++invitations;
+        return QStringLiteral(R"({"manualCode":"000G-40R4-0M30-E209-185G-R38E"})");
+    }
     QVariantList PhoneContactsPage(int offset, int limit, const QString &) { return contacts.mid(offset, limit); }
     QVariantList DialerContacts(const QString &number) { return number.isEmpty() ? QVariantList{} : QVariantList{QVariantMap{{"id", "0"}, {"deviceId", "phone"}, {"name", "Maya Chen"}, {"matchedNumber", "+15550100100"}, {"numbers", QStringList{"+15550100100"}}}}; }
     QVariantList RecentPhoneCalls() { return {}; }
@@ -211,6 +217,29 @@ private slots:
         QMetaObject::invokeMethod(maximize, "clicked"); QTest::qWait(50); QCOMPARE(window->visibility(), QWindow::Windowed);
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
+    void unpairedWindowShowsPlatformSelectionAndInvitation() {
+        service.hasPhone = false;
+        client->refresh();
+        QTRY_COMPARE(client->deviceCount(), 0);
+        QTRY_VERIFY(item("pairingDialog") && item("pairingDialog")->isVisible());
+        QVERIFY(!item("sidebarSlot")->isVisible());
+        QTest::qWait(100);
+        shot("pairing-platforms");
+        QVERIFY(QMetaObject::invokeMethod(item("pairingDialog"), "selectPlatform",
+            Q_ARG(QString, QStringLiteral("android"))));
+        QTRY_COMPARE(service.invitations, 1);
+        QTRY_VERIFY(item("pairingQr") && item("pairingQr")->isVisible());
+        auto *manualCode = item("manualPairingCode");
+        QVERIFY(manualCode && manualCode->isVisible());
+        QCOMPARE(manualCode->property("text").toString(), QStringLiteral("000G-40R4-0M30-E209-185G-R38E"));
+        QVERIFY(manualCode->height() >= manualCode->property("paintedHeight").toReal());
+        shot("pairing-invitation");
+        service.hasPhone = true;
+        client->refresh();
+        QTRY_VERIFY(!item("pairingDialog"));
+        QVERIFY(item("sidebarSlot")->isVisible());
+    }
+
     void cleanupTestCase() { engine.reset(); QDBusConnection::sessionBus().unregisterService("org.linkdeck.Service1"); }
 };
 int main(int argc, char **argv) {

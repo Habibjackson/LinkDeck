@@ -75,9 +75,9 @@ internal object AppStyle {
         LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
 
     fun disclosure(parent: LinearLayout, label: String, collapseLabel: String, details: View,
-        onExpand: () -> Unit = {}) {
+        onExpand: () -> Unit = {}): Button {
         details.visibility = View.GONE
-        parent.addView(Button(parent.context).apply {
+        val toggle = Button(parent.context).apply {
             text = label
             setOnClickListener {
                 val expanded = details.visibility != View.VISIBLE
@@ -85,9 +85,11 @@ internal object AppStyle {
                 text = if (expanded) collapseLabel else label
                 if (expanded) onExpand()
             }
-        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+        }
+        parent.addView(toggle, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT))
         parent.addView(details)
+        return toggle
     }
 
     fun accessRow(label: TextView, action: Button): LinearLayout =

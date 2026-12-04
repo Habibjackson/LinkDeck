@@ -192,6 +192,18 @@ QString ServiceClient::detail() const { return m_detail; }
 int ServiceClient::deviceCount() const { return m_deviceCount; }
 QAbstractItemModel *ServiceClient::devices() { return &m_devices; }
 QString ServiceClient::invitation() const { return m_invitation; }
+QString ServiceClient::manualPairingCode() const
+{
+    return QJsonDocument::fromJson(m_invitation.toUtf8()).object()
+        .value(QStringLiteral("manualCode")).toString();
+}
+
+void ServiceClient::copyPairingCode() const
+{
+    const QString code = manualPairingCode();
+    if (!code.isEmpty())
+        QGuiApplication::clipboard()->setText(code);
+}
 QVariantMap ServiceClient::pendingPairing() const { return m_pendingPairing; }
 QString ServiceClient::pairingError() const { return m_pairingError; }
 QVariantList ServiceClient::sharedItems() const { return m_sharedItems; }

@@ -424,6 +424,10 @@ class PairingClient {
     companion object {
         const val IDENTITY_CHANGED_MESSAGE = "Desktop identity changed. Pair again."
 
+        private fun fingerprintOf(certificate: X509Certificate): String =
+            MessageDigest.getInstance("SHA-256").digest(certificate.encoded)
+                .joinToString("") { "%02x".format(it) }
+
         /** TLS wraps trust failures, so the pin mismatch is found in the cause chain. */
         fun isIdentityMismatch(failure: Throwable): Boolean =
             generateSequence(failure) { it.cause }.take(8)
@@ -524,33 +528,57 @@ class PairingClient {
     fun enroll(code: PairingCode, phoneName: String,
         alternateAddresses: () -> List<PairingCode> = { emptyList() },
         onWaitingApproval: () -> Unit): TrustedDesktop {
-        val name = phoneName.take(80).ifBlank { "Android phone" }
         val (endpoint, connection) = connectForEnrollment(code, alternateAddresses)
         return connection.use { socket ->
             check(Instant.now().isBefore(code.expiresAt)) {
                 "Pairing invitation expired. Create a new one on the desktop."
             }
-            socket.soTimeout = 130_000
-            val id = UUID.randomUUID().toString()
-            send(socket, EnvelopeCodec.Envelope(
-                kind = "request", id = id, operation = "pair.begin",
-                body = JSONObject()
-                    .put("token", Base64.getUrlEncoder().withoutPadding().encodeToString(code.token))
-                    .put("name", name)
-                    .put("platform", "android"),
-            ))
-            onWaitingApproval()
-            val reply = read(socket)
-            require(reply.requestId == id) { "Pairing response did not match the request" }
-            if (reply.kind == "error")
-                throw IllegalStateException(reply.body.optString("message", "Pairing declined"))
-            require(reply.kind == "response") { "Unexpected pairing response" }
-            val deviceId = UUID.fromString(reply.body.getString("deviceId")).toString()
-            val trusted = TrustedDesktop(deviceId, endpoint.host, endpoint.port, code.certificateSha256)
-            socket.soTimeout = 10_000
-            sendHello(socket, deviceId)
-            trusted
+            approveEnrollment(socket, endpoint.host, endpoint.port, phoneName, "token", code.token,
+                onWaitingApproval)
         }
+    }
+
+    internal fun enrollManual(code: ManualPairingCode, phoneName: String,
+        addresses: List<Pair<String, Int>>, onWaitingApproval: () -> Unit): TrustedDesktop {
+        for ((host, port) in addresses.distinct().take(8)) {
+            val socket = try {
+                connectPinned(host, port, code.fingerprintPrefix)
+            } catch (failure: Exception) {
+                if (failure !is IOException && !isIdentityMismatch(failure)) throw failure
+                continue
+            }
+            return socket.use {
+                approveEnrollment(it, host, port, phoneName, "manualToken", code.token,
+                    onWaitingApproval)
+            }
+        }
+        throw IOException("No PC matched this code. Check that both devices are on the same network, or use the QR code.")
+    }
+
+    private fun approveEnrollment(socket: SSLSocket, host: String, port: Int, phoneName: String,
+        tokenField: String, token: ByteArray, onWaitingApproval: () -> Unit): TrustedDesktop {
+        val name = phoneName.take(80).ifBlank { "Android phone" }
+        socket.soTimeout = 130_000
+        val id = UUID.randomUUID().toString()
+        send(socket, EnvelopeCodec.Envelope(
+            kind = "request", id = id, operation = "pair.begin",
+            body = JSONObject()
+                .put(tokenField, Base64.getUrlEncoder().withoutPadding().encodeToString(token))
+                .put("name", name)
+                .put("platform", "android"),
+        ))
+        onWaitingApproval()
+        val reply = read(socket)
+        require(reply.requestId == id) { "Pairing response did not match the request" }
+        if (reply.kind == "error")
+            throw IllegalStateException(reply.body.optString("message", "Pairing declined"))
+        require(reply.kind == "response") { "Unexpected pairing response" }
+        val deviceId = UUID.fromString(reply.body.getString("deviceId")).toString()
+        val certificate = socket.session.peerCertificates.first() as X509Certificate
+        val trusted = TrustedDesktop(deviceId, host, port, fingerprintOf(certificate))
+        socket.soTimeout = 10_000
+        sendHello(socket, deviceId)
+        return trusted
     }
 
     private fun connectForEnrollment(code: PairingCode, alternateAddresses: () -> List<PairingCode>):
@@ -694,6 +722,10 @@ class PairingClient {
 
     private fun connect(host: String, port: Int, fingerprint: String): SSLSocket {
         require(fingerprint.matches(Regex("[0-9a-f]{64}")))
+        return connectPinned(host, port, fingerprint)
+    }
+
+    private fun connectPinned(host: String, port: Int, fingerprint: String): SSLSocket {
         val context = SSLContext.getInstance("TLSv1.3")
         val trust = PinnedTrustManager(fingerprint)
         context.init(AndroidIdentity.keyManagers(), arrayOf(trust), SecureRandom())
@@ -737,8 +769,7 @@ class PairingClient {
         override fun checkServerTrusted(chain: Array<out X509Certificate>, authType: String) {
             require(chain.size == 1) { "Unexpected desktop certificate chain" }
             chain[0].checkValidity()
-            val actual = MessageDigest.getInstance("SHA-256").digest(chain[0].encoded)
-                .joinToString("") { "%02x".format(it) }
+            val actual = fingerprintOf(chain[0]).take(expected.length)
             val matched = MessageDigest.isEqual(actual.toByteArray(), expected.toByteArray())
             if (!matched) {
                 mismatched = true
