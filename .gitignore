@@ -11,3 +11,10 @@
 *.swp
 *.part
 /dist/
+
+# Local signing material
+*.jks
+*.keystore
+*.p12
+*.pfx
+/android/keystore.properties

@@ -1,4 +1,8 @@
+<img src="desktop/app/qml/assets/linkdeck.svg" width="80" alt="LinkDeck icon">
+
 # LinkDeck
+
+[Preview installation and limitations](docs/releases/v0.1.0-notes.md) · [Release checklist](docs/releases/v0.1.0-plan.md)
 
 LinkDeck is an Android-first native Linux phone companion. This repository
 currently contains a C++20/Qt 6 user daemon, a Qt Quick desktop shell, and a
