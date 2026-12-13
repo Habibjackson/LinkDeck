@@ -143,6 +143,7 @@ class DesktopDiscovery(context: Context, private val onUpdate: (List<Candidate>)
     }
 
     private fun unregister(callback: NsdManager.ServiceInfoCallback) {
+        if (Build.VERSION.SDK_INT < 34) return
         try {
             manager.unregisterServiceInfoCallback(callback)
         } catch (_: IllegalArgumentException) {

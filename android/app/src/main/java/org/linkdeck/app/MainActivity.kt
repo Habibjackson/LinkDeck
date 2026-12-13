@@ -172,6 +172,8 @@ class MainActivity : Activity(), ScreenHost {
         }
     }
 
+    // API 33+ gestures use updateBackCallback(). Older phones still need this fallback.
+    @android.annotation.SuppressLint("GestureBackNavigation")
     @Deprecated("System back uses OnBackInvokedCallback on Android 13 and later")
     override fun onBackPressed() {
         if (page == MobilePage.HOME || trustedStore.current() == null) super.onBackPressed()
