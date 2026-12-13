@@ -20,14 +20,11 @@
     <string name="files_changed">Connection changed. Refresh to check again.</string>
     <string name="files_offline">Can’t reach your PC. Check the connection and refresh.</string>
     <string name="files_none">No files waiting</string>
-    <string name="files_confirm">Confirm saved file</string>
     <string name="files_save">Save file</string>
     <string name="files_confirming">Confirming…</string>
-    <string name="files_saving">Saving…</string>
     <string name="files_verify">Verifying file…</string>
     <string name="files_reconnect">Saved on phone. Reconnect to confirm with your PC.</string>
     <string name="files_retry_confirm">Retry confirmation</string>
-    <string name="files_failed">Download failed</string>
     <string name="files_retry">Retry save</string>
     <string name="files_saved">Saved as %1$s</string>
     <string name="files_progress">%1$s of %2$s</string>
@@ -41,4 +38,14 @@
         <item quantity="one">File ready from your PC</item>
         <item quantity="other">%d files ready from your PC</item>
     </plurals>
+    <string name="files_start_error">Couldn’t start. Check the save folder and try again.</string>
+    <string name="files_waiting_pc">Waiting for your PC. This download will resume automatically.</string>
+    <string name="files_manual_resume">Open Receive when your PC is back to resume.</string>
+    <string name="files_paused">Paused · %1$s</string>
+    <string name="files_pause">Pause</string>
+    <string name="files_resume">Resume download</string>
+    <string name="files_stop_retry">Pause retries</string>
+    <string name="files_check_folder">Saving was interrupted. Check your folder before saving again to avoid a duplicate.</string>
+    <string name="files_review_save">Check saved file</string>
+    <string name="files_already_saved">Already saved</string>
 </resources>

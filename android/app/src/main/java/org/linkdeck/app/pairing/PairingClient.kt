@@ -238,7 +238,7 @@ class PairingClient {
                 while (received < file.size) {
                     val count = socket.inputStream.read(buffer, 0,
                         minOf(buffer.size.toLong(), file.size - received).toInt())
-                    require(count > 0) { "Desktop connection ended during download" }
+                    if (count <= 0) throw IOException("Desktop connection ended during download")
                     target.write(buffer, 0, count)
                     digest.update(buffer, 0, count)
                     received += count
@@ -261,9 +261,8 @@ class PairingClient {
         return PhoneDownloadCache.clearIncomplete(directory)
     }
 
-    fun publishDesktopFile(context: Context, file: DesktopFile, ready: File): String {
+    fun publishDesktopFile(context: Context, file: DesktopFile, ready: File, selectedTree: Uri?): String {
         require(ready.isFile && ready.length() == file.size)
-        val selectedTree = PhoneSaveDestination(context).selectedTree()
         if (selectedTree != null)
             return publishDesktopFileToFolder(context, selectedTree, file, ready)
         val resolver = context.contentResolver

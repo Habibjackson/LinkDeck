@@ -1,6 +1,7 @@
 package org.linkdeck.app.ui
 
 import android.Manifest
+import android.app.AlertDialog
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
@@ -17,6 +18,8 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import org.linkdeck.app.R
 import org.linkdeck.app.connection.IncomingFileAlerts
+import org.linkdeck.app.pairing.DownloadQueue
+import org.linkdeck.app.pairing.DownloadJob.Phase
 import org.linkdeck.app.pairing.PairingClient
 import org.linkdeck.app.pairing.PhoneSaveDestination
 import org.linkdeck.app.pairing.TrustedDesktop
@@ -39,10 +42,16 @@ internal class DesktopFilesCard(private val host: ScreenHost) {
     private val alertButton = Button(context).apply {
         setOnClickListener { configureAlerts() }
     }
-    private var saving = 0
-    private var refreshAfterSave = false
+    private val downloads = DownloadQueue.get(context)
+    private val rows = mutableMapOf<String, (DownloadQueue.Status) -> Unit>()
+    private val listener: (String, DownloadQueue.Status) -> Unit = { id, state ->
+        rows[id]?.invoke(state)
+    }
+
+    fun release() = downloads.remove(listener)
 
     init {
+        downloads.observe(listener)
         card.addView(AppStyle.accessRow(summary, refreshButton))
         card.addView(saveFolderStatus)
         card.addView(files)
@@ -142,18 +151,17 @@ internal class DesktopFilesCard(private val host: ScreenHost) {
 
     fun refresh() {
         updateAlerts()
-        if (saving > 0) {
-            refreshAfterSave = true
-            return
-        }
         if (!refreshButton.isEnabled || !host.localNetworkReady()) return
         val desktop = host.trustedStore.current() ?: return
         refreshButton.isEnabled = false
-        files.removeAllViews()
+        val approved = downloads.pending(desktop).map { it.file }
+        showDesktopFiles(desktop, approved)
         summary.text = context.getString(R.string.files_checking)
         host.runInBackground {
             val result = try {
-                Result.success(PairingClient().fetchDesktopFiles(desktop))
+                val queued = PairingClient().fetchDesktopFiles(desktop)
+                downloads.reconcile(desktop, queued)
+                Result.success(queued)
             } catch (error: Exception) {
                 Result.failure(error)
             }
@@ -191,24 +199,11 @@ internal class DesktopFilesCard(private val host: ScreenHost) {
         }
     }
 
-    // A file is remembered as saved until the desktop acknowledges it, so a
-    // failed acknowledgement retries without downloading the file again.
-    @Synchronized private fun savedFileIds(): MutableSet<String> =
-        context.getSharedPreferences(SAVED_FILES, Context.MODE_PRIVATE)
-            .getStringSet("ids", emptySet())?.toMutableSet() ?: mutableSetOf()
-
-    @Synchronized private fun markFileSaved(id: String, saved: Boolean) {
-        val ids = savedFileIds()
-        if (saved) ids.add(id) else ids.remove(id)
-        require(context.getSharedPreferences(SAVED_FILES, Context.MODE_PRIVATE).edit()
-            .putStringSet("ids", ids).commit()) { "Cannot persist saved-file state" }
-    }
-
     private fun showDesktopFiles(desktop: TrustedDesktop, queued: List<PairingClient.DesktopFile>) {
+        rows.clear()
         files.removeAllViews()
         summary.text = if (queued.isEmpty()) context.getString(R.string.files_none)
             else context.resources.getQuantityString(R.plurals.files_waiting, queued.size, queued.size)
-        val saved = savedFileIds()
         for (file in queued) {
             val row = AppStyle.verticalList(context).apply {
                 val inset = AppStyle.dp(context, 14)
@@ -228,93 +223,71 @@ internal class DesktopFilesCard(private val host: ScreenHost) {
                 progressTintList = ColorStateList.valueOf(AppStyle.accent)
                 progressBackgroundTintList = ColorStateList.valueOf(AppStyle.border)
             }
-            val save = Button(context).apply {
-                tag = AppStyle.PRIMARY_ACTION_TAG
-                text = if (file.id in saved) context.getString(R.string.files_confirm) else context.getString(R.string.files_save)
-            }
+            val save = Button(context)
             row.addView(progress)
             row.addView(bar)
             row.addView(save)
-            save.setOnClickListener {
+            fun start(confirm: Boolean = false) {
                 if (host.trustedStore.current() != desktop) {
                     refresh()
-                    return@setOnClickListener
+                    return
                 }
-                saving++
-                refreshButton.isEnabled = false
-                save.isEnabled = false
-                save.text = if (file.id in savedFileIds()) context.getString(R.string.files_confirming) else context.getString(R.string.files_saving)
-                host.runInBackground {
-                    try {
-                        saveAndAcknowledge(desktop, file, progress, bar, save)
-                    } finally {
-                        context.runOnUiThread {
-                            bar.visibility = View.GONE
-                            saving--
-                            if (saving == 0 && !context.isDestroyed) {
-                                refreshButton.isEnabled = true
-                                if (refreshAfterSave) {
-                                    refreshAfterSave = false
-                                    refresh()
-                                }
-                            }
-                        }
+                try {
+                    downloads.approve(desktop, file, confirm)
+                } catch (_: Exception) {
+                    progress.setText(R.string.files_start_error)
+                }
+            }
+            fun render(state: DownloadQueue.Status) {
+                val busy = state.busy
+                val downloading = state.phase == Phase.DOWNLOAD
+                bar.visibility = if ((downloading && busy) ||
+                    (state.phase == Phase.PAUSED && state.received > 0)) View.VISIBLE else View.GONE
+                bar.progress = if (file.size == 0L) 100 else (state.received * 100 / file.size).toInt()
+                val total = Formatter.formatShortFileSize(context, file.size)
+                progress.text = when (state.phase) {
+                    Phase.DOWNLOAD -> if (busy) context.getString(R.string.files_progress,
+                        Formatter.formatShortFileSize(context, state.received), total)
+                        else context.getString(if (host.trustedStore.autoConnectEnabled())
+                            R.string.files_waiting_pc else R.string.files_manual_resume)
+                    Phase.PAUSED -> context.getString(R.string.files_paused,
+                        context.getString(R.string.files_progress,
+                            Formatter.formatShortFileSize(context, state.received), total))
+                    Phase.PUBLISHING -> context.getString(if (busy) R.string.files_verify
+                        else R.string.files_check_folder)
+                    Phase.CONFIRM -> context.getString(if (busy) R.string.files_confirming
+                        else R.string.files_reconnect)
+                    null -> state.savedName?.let { context.getString(R.string.files_saved, it) } ?: total
+                }
+                save.visibility = if (state.savedName == null && (!busy || downloading))
+                    View.VISIBLE else View.GONE
+                val tag = if (downloading) AppStyle.INLINE_ACTION_TAG else AppStyle.PRIMARY_ACTION_TAG
+                if (save.tag != tag) {
+                    save.tag = tag
+                    AppStyle.styleTree(save)
+                }
+                save.setText(when (state.phase) {
+                    Phase.DOWNLOAD -> if (busy) R.string.files_pause else R.string.files_stop_retry
+                    Phase.PAUSED -> R.string.files_resume
+                    Phase.CONFIRM -> R.string.files_retry_confirm
+                    Phase.PUBLISHING -> R.string.files_review_save
+                    null -> R.string.files_save
+                })
+                save.setOnClickListener {
+                    when (state.phase) {
+                        Phase.DOWNLOAD -> downloads.pause(file.id)
+                        Phase.PUBLISHING -> AlertDialog.Builder(context)
+                            .setTitle(R.string.files_review_save)
+                            .setMessage(R.string.files_check_folder)
+                            .setPositiveButton(R.string.files_already_saved) { _, _ -> start(true) }
+                            .setNegativeButton(R.string.files_retry) { _, _ -> start() }
+                            .setNeutralButton(android.R.string.cancel, null).show()
+                        else -> start()
                     }
                 }
             }
+            rows[file.id] = ::render
+            render(downloads.status(desktop, file))
         }
-        AppStyle.styleTree(files)
-    }
-
-    /** Runs on a background thread: download, publish, then acknowledge. */
-    private fun saveAndAcknowledge(desktop: TrustedDesktop, file: PairingClient.DesktopFile,
-        progress: TextView, bar: ProgressBar, save: Button) {
-        try {
-            var savedName = file.fileName
-            if (!savedFileIds().contains(file.id)) {
-                var lastPercent = -1
-                val ready = PairingClient().downloadDesktopFile(context, desktop, file) {
-                    received, total ->
-                    val percent = if (total == 0L) 100 else (received * 100 / total).toInt()
-                    if (percent == lastPercent) return@downloadDesktopFile
-                    lastPercent = percent
-                    host.activity.runOnUiThread {
-                        bar.visibility = View.VISIBLE
-                        bar.progress = percent
-                        progress.text = if (received == total) context.getString(R.string.files_verify)
-                        else context.getString(R.string.files_progress,
-                            Formatter.formatShortFileSize(context, received),
-                            Formatter.formatShortFileSize(context, total))
-                    }
-                }
-                savedName = PairingClient().publishDesktopFile(context, file, ready)
-                markFileSaved(file.id, true)
-            }
-            try {
-                PairingClient().acknowledgeDesktopFile(desktop, file.id)
-                markFileSaved(file.id, false)
-                PairingClient().clearVerifiedDownload(context, file.id)
-                host.activity.runOnUiThread {
-                    progress.text = context.getString(R.string.files_saved, savedName)
-                    save.visibility = View.GONE
-                }
-            } catch (failure: Exception) {
-                host.activity.runOnUiThread {
-                    progress.text = context.getString(R.string.files_reconnect)
-                    save.text = context.getString(R.string.files_retry_confirm)
-                    save.isEnabled = true
-                }
-            }
-        } catch (failure: Exception) {
-            host.activity.runOnUiThread {
-                progress.text = failure.message ?: context.getString(R.string.files_failed)
-                save.text = context.getString(R.string.files_retry)
-                save.isEnabled = true
-            }
-        }
-    }
-
-    private companion object {
-        const val SAVED_FILES = "saved_desktop_files"
     }
 }

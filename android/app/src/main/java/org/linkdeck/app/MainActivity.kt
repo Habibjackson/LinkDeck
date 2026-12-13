@@ -305,6 +305,7 @@ class MainActivity : Activity(), ScreenHost {
         connectCard.stopDiscovery()
         if (Build.VERSION.SDK_INT >= 33)
             backCallback?.let(onBackInvokedDispatcher::unregisterOnBackInvokedCallback)
+        desktopFilesCard.release()
         worker.shutdownNow()
         super.onDestroy()
     }

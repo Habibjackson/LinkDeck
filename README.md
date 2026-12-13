@@ -47,7 +47,7 @@ the paired Bluetooth phone in the inline connection selector, connect the releva
 allow message access on Android if asked. No call or SMS is sent until its
 explicit action is pressed. PC call audio requires `pipewire-bin` and suitable
 microphone/speaker defaults; SMS requires `bluez-obexd`. SMS history, RCS,
-and persistent mobile transfer jobs are not implemented. App notification cards
+and automatic phone-to-PC retries are not implemented. App notification cards
 expose supported phone actions and inline replies; sending a reply requires an
 explicit Send click. Only enabled notification sources expose actions.
 Real cellular call audio and SMS delivery still require physical validation;
@@ -151,6 +151,18 @@ one you want. Opening Receive also checks the queue automatically. **Refresh**
 works even with alerts off. Use **Download settings** to change the save
 folder or manage file alerts. File alerts do not require notification
 forwarding or access to other apps’ notifications.
+
+### Resuming a download
+
+After you choose **Save file**, LinkDeck remembers that download. With **Keep
+connected** on, an interrupted download resumes when the PC reconnects, even
+if file alerts are off. After a force stop, reopen LinkDeck. With background
+connection off, open **Transfers → Receive** to resume.
+
+**Pause** keeps the partial file until you choose **Resume download**.
+Changing the save folder pauses automatic recovery. If Android stopped while
+publishing a file, check the destination and choose **Already saved** or
+**Retry save**. An interrupted confirmation retries without saving a new copy.
 
 ## Android build
 

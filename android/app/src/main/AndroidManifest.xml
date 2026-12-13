@@ -35,6 +35,7 @@
     </queries>
 
     <application
+        android:name=".LinkDeckApplication"
         android:label="LinkDeck"
         android:icon="@drawable/ic_linkdeck"
         android:usesCleartextTraffic="false">

@@ -23,6 +23,7 @@ import org.linkdeck.app.MainActivity
 import org.linkdeck.app.discovery.DesktopDiscovery
 import org.linkdeck.app.notifications.NotificationBridge
 import org.linkdeck.app.notifications.NotificationEvent
+import org.linkdeck.app.pairing.DownloadQueue
 import org.linkdeck.app.pairing.PairingClient
 import org.linkdeck.app.pairing.PhoneMediaLibrary
 import org.linkdeck.app.pairing.PhonePeople
@@ -153,6 +154,7 @@ class DesktopConnectionService : Service() {
                         client.sendNotificationSnapshot(connected, it)
                     }
                     schedulePhoneDataSync(activeDesktop)
+                    val downloads = DownloadQueue.get(this)
                     val canReceiveFiles = client.supportsDesktopFiles(connected)
                     var nextFileCheck = 0L
                     var lastImportPoll = 0L
@@ -171,11 +173,15 @@ class DesktopConnectionService : Service() {
                         val now = SystemClock.elapsedRealtime()
                         if (canReceiveFiles && now >= nextFileCheck) {
                             nextFileCheck = now + 10_000
-                            if (fileAlerts.enabled()) {
+                            val approved = downloads.pending(activeDesktop)
+                            if (fileAlerts.enabled() || approved.isNotEmpty()) {
                                 val files = client.fetchDesktopFiles(connected)
                                 if (running.get() && reconnectRequests.get() == reconnectRequest
-                                    && store.current() == activeDesktop)
-                                    fileAlerts.update(activeDesktop.deviceId, files)
+                                    && store.current() == activeDesktop) {
+                                    downloads.reconcile(activeDesktop, files)
+                                    fileAlerts.update(activeDesktop.deviceId,
+                                        files.filterNot { file -> approved.any { it.file == file } })
+                                }
                             }
                         }
                         if (now - lastControlPoll >= 20_000) {
