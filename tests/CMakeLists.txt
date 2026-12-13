@@ -46,6 +46,7 @@ if(DBUS_RUN_SESSION AND BUSCTL)
     add_test(NAME service_notifications
         COMMAND ${DBUS_RUN_SESSION} -- $<TARGET_FILE:test_service_notifications>)
     qt_add_executable(test_communication_controller test_communication_controller.cpp
+        ${PROJECT_SOURCE_DIR}/desktop/adapters/audio/CallDucking.cpp
         ${PROJECT_SOURCE_DIR}/desktop/app/CommunicationController.cpp
         ${PROJECT_SOURCE_DIR}/desktop/app/CommunicationFormat.cpp)
     target_include_directories(test_communication_controller PRIVATE ${PROJECT_SOURCE_DIR}/desktop/app)
@@ -65,6 +66,7 @@ if(DBUS_RUN_SESSION AND BUSCTL)
         ${PROJECT_SOURCE_DIR}/desktop/app/TrayController.cpp
         ${PROJECT_SOURCE_DIR}/desktop/app/ServiceClient.cpp
         ${PROJECT_SOURCE_DIR}/desktop/app/DeviceListModel.cpp
+        ${PROJECT_SOURCE_DIR}/desktop/adapters/audio/CallDucking.cpp
         ${PROJECT_SOURCE_DIR}/desktop/app/CommunicationController.cpp
         ${PROJECT_SOURCE_DIR}/desktop/app/CommunicationFormat.cpp
         ${PROJECT_SOURCE_DIR}/desktop/app/PairingQr.cpp

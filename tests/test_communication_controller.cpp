@@ -247,7 +247,17 @@ private slots:
             return file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
         };
         QVERIFY(script(QStringLiteral("pw-dump"), R"(#!/usr/bin/python3
-print('[{"id":10,"info":{"props":{"api.bluez5.address":"11:22:33:44:55:66"}}},{"id":11,"info":{"props":{"device.id":10,"api.bluez5.profile":"headset-audio-gateway","media.class":"Audio/Source","node.name":"test-phone-source"}}},{"id":12,"info":{"props":{"device.id":"10","api.bluez5.profile":"headset-audio-gateway","media.class":"Audio/Sink","node.name":"test-phone-sink"}}},{"id":13,"info":{"props":{"device.id":10,"api.bluez5.profile":"a2dp-source","media.class":"Audio/Source","node.name":"phone-media-source"}}},{"id":14,"info":{"props":{"device.id":10,"api.bluez5.profile":"a2dp-sink","media.class":"Audio/Sink","node.name":"phone-media-sink"}}},{"id":15,"info":{"props":{"device.id":99,"api.bluez5.profile":"headset-audio-gateway","media.class":"Audio/Source","node.name":"other-phone-source"}}},{"metadata":[{"key":"default.audio.source","value":{"name":"test-pc-source"}},{"key":"default.audio.sink","value":{"name":"test-pc-sink"}}]}]')
+import json
+from pathlib import Path
+level = Path(__file__).with_name('level')
+def stream(node, role, volume, kind="Stream/Output/Audio"):
+    return {"id": node, "info": {"state":"running", "props": {"object.serial":node+100,
+        "media.class":kind, "media.role":role}, "params":{"Props":[{"volume":volume}]}}}
+graph = json.loads('[{"id":10,"info":{"props":{"api.bluez5.address":"11:22:33:44:55:66"}}},{"id":11,"info":{"props":{"device.id":10,"api.bluez5.profile":"headset-audio-gateway","media.class":"Audio/Source","node.name":"test-phone-source"}}},{"id":12,"info":{"props":{"device.id":"10","api.bluez5.profile":"headset-audio-gateway","media.class":"Audio/Sink","node.name":"test-phone-sink"}}},{"id":13,"info":{"props":{"device.id":10,"api.bluez5.profile":"a2dp-source","media.class":"Audio/Source","node.name":"phone-media-source"}}},{"id":14,"info":{"props":{"device.id":10,"api.bluez5.profile":"a2dp-sink","media.class":"Audio/Sink","node.name":"phone-media-sink"}}},{"id":15,"info":{"props":{"device.id":99,"api.bluez5.profile":"headset-audio-gateway","media.class":"Audio/Source","node.name":"other-phone-source"}}},{"metadata":[{"key":"default.audio.source","value":{"name":"test-pc-source"}},{"key":"default.audio.sink","value":{"name":"test-pc-sink"}}]}]')
+graph += [stream(31, "Music", float(level.read_text()) if level.exists() else 0.8),
+    stream(32, "Communication", 1), stream(33, "Alarm", 1),
+    stream(34, "Music", 1, "Audio/Sink"), stream(35, "Music", 1, "Stream/Input/Audio")]
+print(json.dumps(graph))
 )"));
         QVERIFY(script(QStringLiteral("pw-loopback"), R"(#!/usr/bin/python3
 import os, sys, time
@@ -259,6 +269,8 @@ while True: time.sleep(.1)
         QVERIFY(script(QStringLiteral("pw-cli"), R"(#!/usr/bin/python3
 import sys
 from pathlib import Path
+if sys.argv[1] == "set-param":
+    Path(__file__).with_name("level").write_text(sys.argv[4].split()[2])
 with Path(__file__).with_name('release.log').open('a') as f: f.write(' '.join(sys.argv[1:])+'\n')
 )"));
         qputenv("PATH", audio.path().toUtf8() + ':' + oldPath);
@@ -320,6 +332,16 @@ with Path(__file__).with_name('release.log').open('a') as f: f.write(' '.join(sy
             fake.callState = QStringLiteral("active"); controller.refresh();
             QTRY_VERIFY(audioPid(QStringLiteral("microphone")) > 0);
             QTRY_VERIFY(audioPid(QStringLiteral("speaker")) > 0);
+            const auto level = [&]() {
+                QFile value(audio.filePath("level"));
+                return value.open(QIODevice::ReadOnly) ? value.readAll().toDouble() : -1.0;
+            };
+            QVERIFY(controller.reduceOtherSounds());
+            QTRY_COMPARE(level(), 0.2);
+            controller.setReduceOtherSounds(false);
+            QTRY_COMPARE(level(), 0.8);
+            controller.setReduceOtherSounds(true);
+            QTRY_COMPARE(level(), 0.2);
             const int micPid = audioPid(QStringLiteral("microphone"));
             const int speakerPid = audioPid(QStringLiteral("speaker"));
             for (const auto &route : {QStringLiteral("speaker"), QStringLiteral("microphone")}) {
@@ -345,6 +367,7 @@ with Path(__file__).with_name('release.log').open('a') as f: f.write(' '.join(sy
             controller.setComputerAudio(false);
             QTRY_VERIFY(!controller.audioSwitching());
             QVERIFY(fake.rejectSco);
+            QTRY_COMPARE(level(), 0.8);
             QVERIFY(!controller.audioEnabled());
             QTRY_VERIFY(::kill(speakerPid, 0) != 0);
             QCOMPARE(controller.calls().size(), 1);
@@ -354,11 +377,21 @@ with Path(__file__).with_name('release.log').open('a') as f: f.write(' '.join(sy
             QVERIFY(releasedNodes.contains("send-command 11 Suspend"));
             QVERIFY(releasedNodes.contains("send-command 12 Suspend"));
             QCOMPARE(releasedNodes.count("Suspend"), 2);
+            QCOMPARE(releasedNodes.count("set-param"), 4);
+            QCOMPARE(releasedNodes.count("set-param 31 Props"), 4);
             controller.setComputerAudio(true);
             QTRY_VERIFY(!controller.audioSwitching());
             QTRY_VERIFY(audioPid(QStringLiteral("speaker")) != speakerPid);
             QVERIFY(!fake.rejectSco);
             QVERIFY(controller.audioEnabled());
+            QTRY_COMPARE(level(), 0.2);
+            QFile volume(audio.filePath("level"));
+            QVERIFY(volume.open(QIODevice::WriteOnly));
+            volume.write("0.6");
+            volume.close();
+            controller.setReduceOtherSounds(false);
+            QTest::qWait(250);
+            QCOMPARE(level(), 0.6);
             controller.connectMessages();
             QTRY_VERIFY(controller.messageReady() && !controller.messageBusy());
             QSignalSpy submitted(&controller, &CommunicationController::messageSubmitted);

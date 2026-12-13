@@ -1,4 +1,5 @@
 #pragma once
+#include "../adapters/audio/CallDucking.h"
 #include <QDBusConnection>
 #include <QDBusObjectPath>
 #include <QDBusPendingCall>
@@ -35,6 +36,7 @@ class CommunicationController final : public QObject {
     Q_PROPERTY(bool audioEnabled READ audioEnabled NOTIFY changed)
     Q_PROPERTY(QString audioStatus READ audioStatus NOTIFY changed)
     Q_PROPERTY(QString mediaAudioStatus READ mediaAudioStatus NOTIFY changed)
+    Q_PROPERTY(bool reduceOtherSounds READ reduceOtherSounds WRITE setReduceOtherSounds NOTIFY changed)
     Q_PROPERTY(bool microphoneMuted READ microphoneMuted NOTIFY changed)
     Q_PROPERTY(bool audioSwitching READ audioSwitching NOTIFY changed)
     Q_PROPERTY(QVariantMap pendingCall READ pendingCall NOTIFY changed)
@@ -57,6 +59,8 @@ public:
     bool audioEnabled() const { return m_audioRequested; }
     QString audioStatus() const { return m_audioStatus; }
     QString mediaAudioStatus() const { return m_mediaAudioStatus; }
+    bool reduceOtherSounds() const { return m_reduceOtherSounds; }
+    void setReduceOtherSounds(bool enabled);
     bool microphoneMuted() const { return m_microphoneMuted; }
     bool audioSwitching() const { return m_audioSwitching; }
     QVariantMap pendingCall() const;
@@ -119,6 +123,8 @@ private:
     QString m_transferPath;
     QString m_outgoingPath;
     QTemporaryDir m_messagesDirectory;
+    CallDucking m_ducking;
+    bool m_reduceOtherSounds = true;
     QProcess m_audioDiscovery;
     QProcess m_speaker;
     QProcess m_microphone;

@@ -137,6 +137,21 @@ Flickable {
             onToggled: Theme.reducedMotion = checked
         }
         Text {
+            text: qsTr("Call audio")
+            color: Theme.text
+            font.family: Theme.fontFamily
+            font.pointSize: 17
+            font.weight: Font.DemiBold
+        }
+        SettingsToggle {
+            objectName: "reduceOtherSounds"
+            width: Math.min(parent.width, 620)
+            label: qsTr("Lower other sounds during PC calls")
+            description: qsTr("Restore playback when the call ends or moves to your phone.")
+            checked: Communication.reduceOtherSounds
+            onToggled: Communication.reduceOtherSounds = checked
+        }
+        Text {
             text: qsTr("Background connection")
             color: Theme.text
             font.family: Theme.fontFamily

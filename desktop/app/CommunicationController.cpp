@@ -43,6 +43,7 @@ CommunicationController::CommunicationController(const QDBusConnection &session,
 {
     qDBusRegisterMetaType<DBusInterfaces>();
     qDBusRegisterMetaType<DBusObjects>();
+    m_reduceOtherSounds = QSettings().value(QStringLiteral("Communication/reduceOtherSounds"), true).toBool();
     m_address = QSettings().value(QStringLiteral("Communication/phoneAddress")).toString();
     m_callStatus = tr("Connect a paired Bluetooth phone to call from your PC.");
     m_messageStatus = tr("Connect Bluetooth messaging to send SMS here.");
@@ -216,6 +217,7 @@ CommunicationController::CommunicationController(const QDBusConnection &session,
     for (auto *process : {&m_speaker, &m_microphone}) {
         connect(process, &QProcess::started, this, [this]() {
             if (m_speaker.state() == QProcess::Running && (m_microphoneMuted || m_microphone.state() == QProcess::Running)) {
+                m_ducking.setActive(m_reduceOtherSounds && m_audioRequested && !m_stoppingAudio);
                 m_audioStatus = m_microphoneMuted ? tr("PC microphone muted") : tr("PC microphone and speakers connected");
                 emit changed();
             }
@@ -591,8 +593,18 @@ void CommunicationController::callCommand(const QString &path, const QString &me
 }
 void CommunicationController::answer(const QString &path) { callCommand(path, QStringLiteral("Answer")); }
 void CommunicationController::hangup(const QString &path) { callCommand(path, QStringLiteral("Hangup")); }
+void CommunicationController::setReduceOtherSounds(bool enabled)
+{
+    if (enabled == m_reduceOtherSounds) return;
+    m_reduceOtherSounds = enabled;
+    QSettings().setValue(QStringLiteral("Communication/reduceOtherSounds"), enabled);
+    m_ducking.setActive(enabled && m_audioRequested && m_speaker.state() == QProcess::Running);
+    emit changed();
+}
+
 void CommunicationController::stopAudio()
 {
+    m_ducking.setActive(false);
     ++m_audioGeneration;
     m_audioActivated = false;
     m_audioActivating = false;

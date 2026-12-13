@@ -33,6 +33,15 @@ is idle; otherwise it asks for selection in the phone's call-audio menu. Use PC
 audio restores SCO and the routes. The previous mute selection is retained when
 switching back to the PC, and reset after the call. Ending a call or losing the
 phone stops the routes and restores the gateway audio policy.
+**Settings → Call audio → Lower other sounds during PC calls** is enabled
+by default. While LinkDeck plays an active call through the PC, it reduces
+other running PipeWire playback streams to a quarter of their original
+amplitude. New streams are checked every second. The master volume, microphone,
+call routes and streams marked as alarms or accessibility audio are excluded.
+LinkDeck restores the stream gain on hold, phone handoff, call end, disabling the
+option or normal exit. It leaves a manually changed gain alone. The feature
+requires both `pw-dump` and `pw-cli` from `pipewire-bin`.
+
 Call control follows the [PipeWire telephony API](https://gitlab.freedesktop.org/pipewire/pipewire/-/blob/master/spa/plugins/bluez5/README-Telephony.md).
 
 While LinkDeck is running, the selected Bluetooth phone uses **calls-only audio**.
