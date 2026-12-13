@@ -692,13 +692,20 @@ class PairingClient {
             .put("postedAtMs", notification.postedAtMs), id)
     }
 
+    internal class OfferRejected(message: String) : IllegalStateException(message)
+
     private fun request(socket: SSLSocket, operation: String, body: JSONObject,
         id: String = UUID.randomUUID().toString()): EnvelopeCodec.Envelope {
         send(socket, EnvelopeCodec.Envelope(kind = "request", id = id,
             operation = operation, body = body))
         val reply = read(socket)
-        if (reply.kind == "error")
-            throw IllegalStateException(reply.body.optString("message", "Desktop rejected request"))
+        if (reply.kind == "error") {
+            val message = reply.body.optString("message", "Desktop rejected request")
+            if (reply.requestId == id && operation == "transfer.offer" &&
+                reply.body.optString("code") in setOf("CONFLICT", "PERMISSION_DENIED", "INVALID_REQUEST"))
+                throw OfferRejected(message)
+            throw IllegalStateException(message)
+        }
         require(reply.kind == "response" && reply.requestId == id) {
             "Desktop did not acknowledge $operation"
         }

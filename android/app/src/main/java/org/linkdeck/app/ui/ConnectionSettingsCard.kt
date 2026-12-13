@@ -9,6 +9,7 @@ import android.widget.Switch
 import android.widget.TextView
 import org.linkdeck.app.connection.DesktopConnectionService
 import org.linkdeck.app.pairing.DownloadQueue
+import org.linkdeck.app.pairing.UploadJournal
 import org.linkdeck.app.pairing.PhoneMediaLibrary
 import org.linkdeck.app.pairing.PhonePeople
 import org.linkdeck.app.pairing.SelectedMediaCatalog
@@ -93,6 +94,7 @@ internal class ConnectionSettingsCard(private val host: ScreenHost, openPairing:
             }
             host.trustedStore.clear()
             DownloadQueue.get(context).forgetDesktop()
+            UploadJournal(context).clear()
             stopConnectionService()
             host.showStatus("Desktop forgotten on this phone")
         } catch (failure: Exception) {

@@ -164,6 +164,14 @@ Changing the save folder pauses automatic recovery. If Android stopped while
 publishing a file, check the destination and choose **Already saved** or
 **Retry save**. An interrupted confirmation retries without saving a new copy.
 
+### Resuming a send from Android
+
+Use **Retry transfer** while the original transfer is open. After an app
+restart, share the same file again with **Send to PC** and approve it on
+the same PC. LinkDeck checks the file before resuming from the bytes the PC
+already received. Re-sharing renews the source app’s temporary file access.
+LinkDeck keeps up to 64 interrupted send records without copying the file.
+
 ## Android build
 
 Install Android SDK platform 37 and build tools with a JDK 17, then run:

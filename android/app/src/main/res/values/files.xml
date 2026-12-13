@@ -48,4 +48,20 @@
     <string name="files_check_folder">Saving was interrupted. Check your folder before saving again to avoid a duplicate.</string>
     <string name="files_review_save">Check saved file</string>
     <string name="files_already_saved">Already saved</string>
+    <string name="files_share_again">To resume an interrupted send, share the same file with LinkDeck again and approve it on your PC.</string>
+    <string name="files_to_pc">Files to PC</string>
+    <string name="files_share_help">Open a file or photo, tap Share, then choose Send to PC.</string>
+    <string name="files_approval">Approve the transfer on your PC to start or resume.</string>
+    <string name="files_preparing">Preparing file…</string>
+    <string name="files_wait_approval">Waiting for approval on your PC…</string>
+    <string name="files_prepare_error">File unavailable</string>
+    <string name="files_send_error">Couldn’t send this file.</string>
+    <string name="files_send_text">Send text to PC</string>
+    <plurals name="files_send">
+        <item quantity="one">Send file to PC</item>
+        <item quantity="other">Send %d files to PC</item>
+    </plurals>
+    <string name="files_selected">Selected file</string>
+    <string name="files_name_size">%1$s\n%2$s</string>
+    <string name="files_more">+%d more</string>
 </resources>
