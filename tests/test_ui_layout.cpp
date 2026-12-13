@@ -8,6 +8,7 @@
 #include <QBuffer>
 #include <QClipboard>
 #include <QDBusConnection>
+#include <QDBusObjectPath>
 #include <QDir>
 #include <QDragEnterEvent>
 #include <QMimeData>
@@ -22,6 +23,22 @@
 #include <QTemporaryDir>
 #include <QTest>
 using namespace linkdeck;
+
+class LayoutServiceManager : public QObject {
+    Q_OBJECT
+    Q_CLASSINFO("D-Bus Interface", "org.freedesktop.systemd1.Manager")
+public:
+    int starts = 0;
+    QString unit, mode;
+public slots:
+    QString GetUnitFileState(const QString &) { return "disabled"; }
+    QDBusObjectPath StartUnit(const QString &name, const QString &jobMode) {
+        ++starts;
+        unit = name;
+        mode = jobMode;
+        return QDBusObjectPath("/org/freedesktop/systemd1/job/1");
+    }
+};
 
 class LayoutPhoneService : public QObject {
     Q_OBJECT
@@ -41,6 +58,9 @@ public:
     QString rejectedPhoto;
     QString requestedPreview;
     QString networkIssue;
+    int retries = 0;
+    bool recoverOnRetry = false;
+    bool legacyService = false;
     bool anotherPhone = false;
     bool online = true;
     bool hasPhone = true;
@@ -48,6 +68,8 @@ public:
     int cancellations = 0;
     QVariantMap pendingPhone;
     QVariantMap state{{"controlsReady", true}, {"battery", 83}, {"sound", "normal"}, {"mediaEnabled", true}};
+signals:
+    void StatusChanged();
 public slots:
     QVariantMap ClipboardExchange(const QString &id, const QString &token,
                                    const QString &action, const QString &text) {
@@ -64,8 +86,16 @@ public slots:
         incomingClip.clear();
         return {{"active", true}, {"connected", true}, {"text", clip}};
     }
-    QVariantMap Status() { return {{"state", "ready"}, {"deviceCount", hasPhone ? 1 : 0},
-        {"port", networkIssue.isEmpty() ? 4321 : 0}, {"networkIssue", networkIssue}, {"mutedNotificationApps", mutedApps}}; }
+    QVariantMap Status() {
+        QVariantMap status{{"state", "ready"}, {"deviceCount", hasPhone ? 1 : 0},
+            {"port", networkIssue.isEmpty() ? 4321 : 0}, {"networkIssue", networkIssue}, {"mutedNotificationApps", mutedApps}};
+        if (!legacyService) status.insert("canRetryNetwork", !networkIssue.isEmpty());
+        return status;
+    }
+    void RetryNetwork() {
+        ++retries;
+        if (recoverOnRetry) networkIssue.clear();
+    }
     QVariantList Devices() {
         if (!hasPhone) return {};
         QVariantList result{QVariantMap{{"id", "phone"}, {"name", "My Android phone"},
@@ -219,7 +249,8 @@ private slots:
         for (int i = 0; i < 30; ++i)
             service.notifications.append(QVariantMap{{"sourceKey", QString::number(i)}, {"deviceId", "phone"}, {"app", "Calendar"}, {"title", QString("Meeting %1").arg(i)}, {"body", "Your next meeting starts in 10 minutes."}, {"postedAt", "2026-11-13T08:00:00Z"}});
         auto bus = QDBusConnection::sessionBus();
-        QVERIFY(bus.registerObject("/org/linkdeck/Service1", &service, QDBusConnection::ExportAllSlots));
+        QVERIFY(bus.registerObject("/org/linkdeck/Service1", &service,
+            QDBusConnection::ExportAllSlots | QDBusConnection::ExportAllSignals));
         QVERIFY(bus.registerService("org.linkdeck.Service1"));
         qmlRegisterTypesAndRevisions<LiveClipboard>("LinkDeck", 1);
         qmlRegisterTypesAndRevisions<ServiceClient>("LinkDeck", 1);
@@ -310,26 +341,57 @@ private slots:
         auto *advice = item("connectionAdvice");
         QVERIFY(advice && advice->isVisible());
         QTRY_VERIFY(advice->property("text").toString().contains("same local network"));
+        QVERIFY(advice->property("text").toString().contains("Settings → Connection"));
+        QCOMPARE(retry->property("label").toString(), "Check again");
+        QCOMPARE(service.retries, 0);
         QTest::qWait(100);
         QVERIFY(QRectF(0, 0, 640, 520).contains(rect(retry)));
         shot("diagnostics-compact");
+        auto *results = item("connectionResults");
+        QVERIFY(results && results->property("contentHeight").toReal() <= results->height() + 1);
+        service.legacyService = true;
+        service.networkIssue = "keyring";
+        emit service.StatusChanged();
+        QTRY_COMPARE_WITH_TIMEOUT(client->networkIssue(), "keyring", 2000);
+        QCOMPARE(retry->property("label").toString(), "Check again");
+        QVERIFY(QMetaObject::invokeMethod(retry, "clicked"));
+        QTRY_VERIFY(retry->isEnabled());
+        QCOMPARE(service.retries, 0);
+        service.legacyService = false;
         const QMap<QString, QString> issues{{"keyring", "Unlock your desktop keyring"},
             {"identity", "saved identity"}, {"listener", "network port"}};
         for (auto it = issues.cbegin(); it != issues.cend(); ++it) {
             service.networkIssue = it.key();
-            QVERIFY(QMetaObject::invokeMethod(retry, "clicked"));
-            QTRY_VERIFY(retry->isEnabled());
+            emit service.StatusChanged();
+            QTRY_COMPARE_WITH_TIMEOUT(client->networkIssue(), it.key(), 2000);
             QCOMPARE(client->listeningPort(), 0);
+            QCOMPARE(retry->property("label").toString(), "Retry now");
             QVERIFY(advice->property("text").toString().contains(it.value()));
+            const int previous = service.retries;
+            QVERIFY(QMetaObject::invokeMethod(retry, "clicked"));
+            client->recoverConnection();
+            QTRY_VERIFY(retry->isEnabled());
+            QCOMPARE(service.retries, previous + 1);
+            QCOMPARE(client->deviceCount(), 2);
+            QCOMPARE(item("connectionSummary")->property("text").toString(), "Still unable to connect");
+            if (it.key() == "keyring") {
+                QTest::qWait(100);
+                shot("diagnostics-keyring");
+            }
         }
-        service.networkIssue.clear();
+        service.recoverOnRetry = true;
         service.online = true;
         service.anotherPhone = false;
         QVERIFY(QMetaObject::invokeMethod(retry, "clicked"));
         QTRY_VERIFY(retry->isEnabled());
+        QCOMPARE(service.retries, 4);
         QCOMPARE(client->listeningPort(), 4321);
         QVERIFY(advice->property("text").toString().contains("All paired phones"));
-        QTest::keyClick(window, Qt::Key_Escape);
+        QVERIFY(item("connectionDone")->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(retry, "clicked"));
+        QTRY_VERIFY(retry->isEnabled());
+        QCOMPARE(service.retries, 4);
+        QVERIFY(QMetaObject::invokeMethod(item("connectionDone"), "clicked"));
         QTRY_VERIFY(!item("connectionAdvice") || !item("connectionAdvice")->isVisible());
         QTRY_VERIFY(!item("homeDiagnostics")->isVisible());
         page(7, 640, 520);
@@ -1000,6 +1062,70 @@ private slots:
         QMetaObject::invokeMethod(maximize, "clicked"); QTest::qWait(50); QCOMPARE(window->visibility(), QWindow::Windowed);
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
+    void recoverServiceDuringSetup() {
+        page(0, 640, 520);
+        theme->setProperty("dark", false);
+        service.hasPhone = false;
+        client->refresh();
+        QTRY_COMPARE(client->deviceCount(), 0);
+        QTRY_VERIFY(item("pairingDialog") && item("pairingDialog")->isVisible());
+        auto bus = QDBusConnection::sessionBus();
+        QVERIFY(bus.unregisterService("org.linkdeck.Service1"));
+        QTRY_VERIFY(!item("startPairing")->isEnabled());
+        QTRY_VERIFY(item("pairingDiagnostics") && item("pairingDiagnostics")->isVisible());
+        QVERIFY(item("pairingDiagnostics")->property("current").toBool());
+        QTest::qWait(100);
+        shot("pairing-service-unavailable");
+        QVERIFY(QMetaObject::invokeMethod(item("pairingDiagnostics"), "clicked"));
+        QTRY_VERIFY(item("checkAgain") && item("checkAgain")->isEnabled());
+        auto *check = item("checkAgain");
+        QCOMPARE(check->property("label").toString(), "Check again");
+        QVERIFY(item("connectionAdvice")->property("text").toString().contains("desktop package"));
+        QCOMPARE(client->listeningPort(), -1);
+        LayoutServiceManager manager;
+        const QString path = "/org/freedesktop/systemd1";
+        QVERIFY(bus.registerObject(path, &manager, QDBusConnection::ExportAllSlots));
+        QVERIFY(bus.registerService("org.freedesktop.systemd1"));
+        client->refreshStartup();
+        QTRY_COMPARE(check->property("label").toString(), "Start service");
+        QCOMPARE(manager.starts, 0);
+        QTest::qWait(100);
+        shot("diagnostics-start");
+        bus.unregisterObject(path);
+        QVERIFY(QMetaObject::invokeMethod(check, "clicked"));
+        QTRY_VERIFY(check->isEnabled());
+        QVERIFY(item("connectionAdvice")->property("text").toString().contains("linkdeckd.service"));
+        QVERIFY(bus.registerObject(path, &manager, QDBusConnection::ExportAllSlots));
+        QVERIFY(QMetaObject::invokeMethod(check, "clicked"));
+        QTRY_COMPARE(manager.starts, 1);
+        // An accepted systemd job can fail before the daemon takes its bus name.
+        QTRY_VERIFY_WITH_TIMEOUT(check->isEnabled(), 8000);
+        QCOMPARE(item("connectionSummary")->property("text").toString(), "The service didn’t respond");
+        QVERIFY(QMetaObject::invokeMethod(check, "clicked"));
+        QTRY_COMPARE(manager.starts, 2);
+        QTest::qWait(100);
+        QVERIFY(!check->isEnabled());
+        client->recoverConnection();
+        QCOMPARE(manager.unit, "linkdeckd.service");
+        QCOMPARE(manager.mode, "fail");
+        QVERIFY(bus.registerService("org.linkdeck.Service1"));
+        QTRY_VERIFY(item("connectionDone") && item("connectionDone")->isVisible());
+        QCOMPARE(item("connectionDone")->property("label").toString(), "Back to setup");
+        QCOMPARE(manager.starts, 2);
+        QVERIFY(!client->startupEnabled());
+        QVERIFY(bus.unregisterService("org.freedesktop.systemd1"));
+        bus.unregisterObject(path);
+        QTest::qWait(100);
+        shot("diagnostics-ready");
+        QVERIFY(QMetaObject::invokeMethod(item("connectionDone"), "clicked"));
+        QCOMPARE(service.invitations, 0);
+        QTRY_VERIFY(item("startPairing")->isEnabled());
+        service.hasPhone = true;
+        client->refresh();
+        client->refreshStartup();
+        QTRY_VERIFY(!item("pairingDialog"));
+        theme->setProperty("dark", true);
+    }
     void guidedPairingFromWelcomeThroughApproval() {
         page(0, 640, 520);
         theme->setProperty("dark", false);
@@ -1012,17 +1138,6 @@ private slots:
         const QRectF bounds(0, 0, 640, 520);
         QVERIFY(item("startPairing") && bounds.contains(rect(item("startPairing"))));
         shot("pairing-platforms");
-        auto bus = QDBusConnection::sessionBus();
-        QVERIFY(bus.unregisterService("org.linkdeck.Service1"));
-        QTRY_VERIFY(!item("startPairing")->isEnabled());
-        QTRY_VERIFY(item("pairingDiagnostics") && item("pairingDiagnostics")->isVisible());
-        QVERIFY(QMetaObject::invokeMethod(item("pairingDiagnostics"), "clicked"));
-        QTRY_VERIFY(item("checkAgain") && item("checkAgain")->isEnabled());
-        QVERIFY(item("connectionAdvice")->property("text").toString().contains("linkdeckd.service"));
-        QCOMPARE(client->listeningPort(), -1);
-        QVERIFY(bus.registerService("org.linkdeck.Service1"));
-        QTRY_VERIFY(item("connectionAdvice")->property("text").toString().contains("ready"));
-        QTest::keyClick(window, Qt::Key_Escape);
         QCOMPARE(service.invitations, 0);
         QTRY_VERIFY(item("startPairing")->isEnabled());
         QVERIFY(QMetaObject::invokeMethod(item("startPairing"), "clicked"));

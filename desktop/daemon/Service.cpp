@@ -94,6 +94,23 @@ void Service::setNetworkState(const QString &issue, const QString &detail)
     emit StatusChanged();
 }
 
+bool Service::canRetryNetwork() const
+{
+    return !m_networkIssue.isEmpty() && !m_network->isListening();
+}
+
+void Service::RetryNetwork()
+{
+    if (!canRetryNetwork()) return;
+    // Keyring lookups run a nested event loop. Mark this attempt before starting
+    // it so a second request cannot start another lookup at the same time.
+    m_networkIssue.clear();
+    m_state = QStringLiteral("initializing");
+    m_detail = QStringLiteral("Checking secure credential storage");
+    emit StatusChanged();
+    emit networkRetryRequested();
+}
+
 QString Service::Version() const
 {
     return QStringLiteral("0.1.0");
@@ -107,6 +124,7 @@ QVariantMap Service::Status() const
         {QStringLiteral("deviceCount"), m_repository->devices().size()},
         {QStringLiteral("mutedNotificationApps"), m_repository->mutedNotificationApps()},
         {QStringLiteral("networkIssue"), m_networkIssue},
+        {QStringLiteral("canRetryNetwork"), canRetryNetwork()},
         {QStringLiteral("port"), m_network->isListening() ? m_network->port() : 0},
     };
 }

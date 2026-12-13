@@ -265,8 +265,9 @@ Rectangle {
                     color: dialog.creating ? Theme.secondaryText : Theme.warning
                     text: dialog.creating ? qsTr("Creating your one-time code…")
                         : Service.pairingError || (Service.networkIssue === "keyring"
-                            ? qsTr("Unlock your desktop keyring to continue. LinkDeck will retry automatically.")
-                            : !Service.available ? qsTr("Waiting for the LinkDeck background service…")
+                            ? qsTr("Unlock your desktop keyring so LinkDeck can start the connection.")
+                            : !Service.available ? qsTr("Choose Check connection for help starting LinkDeck’s background service.")
+                            : Service.networkIssue ? qsTr("Choose Check connection to see what’s blocking setup.")
                             : qsTr("Waiting for this PC to be ready for pairing."))
                 }
                 Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.outline }
@@ -294,6 +295,7 @@ Rectangle {
                         objectName: "pairingDiagnostics"
                         label: dialog.ready ? qsTr("Connection help") : qsTr("Check connection")
                         symbol: "wifi"
+                        current: !dialog.ready
                         onClicked: dialog.diagnosticsRequested()
                     }
                     NavButton {
@@ -303,7 +305,7 @@ Rectangle {
                         enabled: dialog.ready && !dialog.creating
                         label: dialog.scanning ? qsTr("New code") : qsTr("Show QR code")
                         symbol: "forward"
-                        current: true
+                        current: dialog.ready
                         onClicked: dialog.createCode()
                     }
                 }

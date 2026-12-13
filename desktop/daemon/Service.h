@@ -22,6 +22,7 @@ public:
 public slots:
     QString Version() const;
     QVariantMap Status() const;
+    void RetryNetwork();
     QVariantList Devices() const;
     QString RequestPhoneSync(const QString &deviceId);
     QString InvokeNotificationAction(const QString &deviceId, const QString &sourceKey, const QString &actionId, const QString &text);
@@ -75,6 +76,7 @@ signals:
     void DevicesChanged();
     void PendingPairingChanged();
     void StatusChanged();
+    void networkRetryRequested();
     void SharedItemsChanged();
     void OutgoingSharesChanged();
     void NotificationsChanged();
@@ -86,6 +88,7 @@ signals:
     void OutgoingFilesChanged();
 
 private:
+    bool canRetryNetwork() const;
     DeviceRepository *m_repository;
     NetworkServer *m_network;
     QString m_state = QStringLiteral("initializing");

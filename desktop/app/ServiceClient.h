@@ -23,6 +23,7 @@ class ServiceClient final : public QObject {
     Q_PROPERTY(bool photoOpening READ photoOpening NOTIFY selectedMediaChanged)
     Q_PROPERTY(int listeningPort READ listeningPort NOTIFY stateChanged)
     Q_PROPERTY(QString networkIssue READ networkIssue NOTIFY stateChanged)
+    Q_PROPERTY(bool canRetryNetwork READ canRetryNetwork NOTIFY stateChanged)
     Q_PROPERTY(bool devicesCurrent READ devicesCurrent NOTIFY stateChanged)
     Q_PROPERTY(bool available READ available NOTIFY stateChanged)
     Q_PROPERTY(QString state READ state NOTIFY stateChanged)
@@ -76,6 +77,7 @@ public:
     ~ServiceClient() override;
     int listeningPort() const { return m_listeningPort; }
     QString networkIssue() const { return m_networkIssue; }
+    bool canRetryNetwork() const { return m_canRetryNetwork; }
     bool devicesCurrent() const { return m_devicesCurrent; }
     bool available() const;
     QString syncStatus() const { return m_syncStatus; }
@@ -119,6 +121,7 @@ public:
     QString startupStatus() const;
 
     Q_INVOKABLE void checkConnection();
+    Q_INVOKABLE void recoverConnection();
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void syncPhone(const QString &deviceId);
     Q_INVOKABLE void invokeNotificationAction(const QString &deviceId, const QString &sourceKey, const QString &actionId, const QString &text = {});
@@ -198,6 +201,7 @@ signals:
     void startupChanged();
 
 private slots:
+    void fetchStatus();
     void onDevicesChanged();
     void fetchPendingPairing();
     void onSelectedMediaChanged();
@@ -209,7 +213,6 @@ private:
     void finishPhotoOpen(const QString &status);
     void restoreCache();
     void saveCache();
-    void fetchStatus();
     void fetchDevices();
     void fetchSharedItems();
     void fetchOutgoingShares();
@@ -242,11 +245,15 @@ private:
     QTimer m_invitationTimer;
     int m_listeningPort = -1;
     QString m_networkIssue;
+    bool m_canRetryNetwork = false;
     bool m_devicesCurrent = false;
     bool m_checkRequested = false;
+    bool m_recoveryPending = false;
+    QTimer m_serviceStartTimeout;
     void finishConnectionCheck();
     bool m_available = false;
     bool m_statusLoading = false;
+    bool m_statusQueued = false;
     bool m_devicesLoading = false;
     quint64 m_serviceEpoch = 0;
     QString m_state = QStringLiteral("offline");

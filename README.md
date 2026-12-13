@@ -146,8 +146,19 @@ If a phone is offline, select **Troubleshoot** on Home. You can also open
 **Settings → Connection check** at any time or use **Troubleshoot connection**
 when pairing fails. The check shows whether the desktop service is responding,
 which port it is listening on, and when each offline phone last connected.
-After following the suggested steps, select **Check again** to refresh these
-details. This checks the local LinkDeck service and its view of paired phones.
+The available action depends on what needs attention.
+
+- **Start service** starts the installed LinkDeck user service for this session
+  without changing your start-at-login preference. This option appears when
+  the PC can find the systemd user unit.
+- **Retry now** checks the desktop keyring and opens the network port again
+  after you fix the problem. LinkDeck also retries automatically. Your paired
+  devices and their saved identity stay in place.
+- For an offline phone, open **Settings → Connection** in LinkDeck on Android.
+  Tap **Check connection** and optionally turn on **Keep connected** for
+  automatic reconnection. Select **Check again** on the PC to refresh its
+  view of the phone.
+
 Calls and messages use a separate Bluetooth connection.
 
 On desktops with a system tray, closing the window keeps LinkDeck in the tray.

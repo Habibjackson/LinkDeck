@@ -95,6 +95,11 @@ ServiceClient::ServiceClient(QObject *parent)
     });
     connect(&m_cacheTimer, &QTimer::timeout, this, &ServiceClient::saveCache);
     m_cacheTimer.start(30000);
+    m_serviceStartTimeout.setSingleShot(true);
+    connect(&m_serviceStartTimeout, &QTimer::timeout, this, &ServiceClient::checkConnection);
+    QDBusConnection::sessionBus().connect(QString::fromLatin1(ServiceName),
+        QString::fromLatin1(ObjectPath), QString::fromLatin1(ServiceName),
+        QStringLiteral("StatusChanged"), this, SLOT(fetchStatus()));
     QDBusConnection::sessionBus().connect(QString::fromLatin1(ServiceName),
         QString::fromLatin1(ObjectPath), QString::fromLatin1(ServiceName),
         QStringLiteral("DevicesChanged"), this, SLOT(onDevicesChanged()));
@@ -110,6 +115,10 @@ ServiceClient::ServiceClient(QObject *parent)
                 setOffline();
                 finishConnectionCheck();
             } else {
+                if (m_serviceStartTimeout.isActive()) {
+                    m_serviceStartTimeout.stop();
+                    m_checkRequested = true;
+                }
                 refresh();
             }
         });
@@ -355,6 +364,7 @@ void ServiceClient::setOffline()
     m_devicesCurrent = false;
     m_listeningPort = -1;
     m_networkIssue.clear();
+    m_canRetryNetwork = false;
     m_state = QStringLiteral("offline");
     m_detail = QStringLiteral("Background service is not running");
     for (QVariant &value : m_deviceInfo) {
@@ -388,9 +398,47 @@ void ServiceClient::setOffline()
 
 void ServiceClient::checkConnection()
 {
+    if (m_recoveryPending || m_serviceStartTimeout.isActive()) return;
     m_checkRequested = true;
     fetchStatus();
     fetchDevices();
+}
+
+void ServiceClient::recoverConnection()
+{
+    if (m_checkRequested || m_recoveryPending || m_serviceStartTimeout.isActive()) return;
+    const bool start = !m_available;
+    const bool canRecover = start ? m_startupAvailable : m_canRetryNetwork;
+    if (!canRecover) {
+        checkConnection();
+        return;
+    }
+
+    auto request = start
+        ? QDBusMessage::createMethodCall(QString::fromLatin1(SystemdName),
+            QString::fromLatin1(SystemdPath), QStringLiteral("org.freedesktop.systemd1.Manager"),
+            QStringLiteral("StartUnit"))
+        : QDBusMessage::createMethodCall(QString::fromLatin1(ServiceName),
+            QString::fromLatin1(ObjectPath), QString::fromLatin1(ServiceName),
+            QStringLiteral("RetryNetwork"));
+    if (start)
+        request << QString::fromLatin1(UserUnit) << QStringLiteral("fail");
+    else
+        request.setAutoStartService(false);
+
+    m_recoveryPending = true;
+    const auto epoch = m_serviceEpoch;
+    auto *watcher = new QDBusPendingCallWatcher(
+        QDBusConnection::sessionBus().asyncCall(request, start ? 3000 : 30000), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher, start, epoch]() {
+        watcher->deleteLater();
+        m_recoveryPending = false;
+        // StartUnit only queues a job. Wait for the daemon to own its bus name.
+        if (start && !watcher->isError() && epoch == m_serviceEpoch && !m_available)
+            m_serviceStartTimeout.start(5000);
+        else
+            checkConnection();
+    });
 }
 
 void ServiceClient::finishConnectionCheck()
@@ -1469,7 +1517,12 @@ void ServiceClient::clearInvitation()
 
 void ServiceClient::fetchStatus()
 {
-    if (m_statusLoading) return;
+    // A network retry can finish while the previous status is still in flight.
+    if (m_statusLoading) {
+        m_statusQueued = true;
+        return;
+    }
+    m_statusQueued = false;
     m_statusLoading = true;
     const quint64 epoch = m_serviceEpoch;
     QDBusInterface service(QString::fromLatin1(ServiceName), QString::fromLatin1(ObjectPath),
@@ -1481,6 +1534,10 @@ void ServiceClient::fetchStatus()
         watcher->deleteLater();
         if (epoch != m_serviceEpoch) return;
         m_statusLoading = false;
+        if (m_statusQueued) {
+            fetchStatus();
+            return;
+        }
         if (reply.isError()) {
             setOffline();
             finishConnectionCheck();
@@ -1492,6 +1549,7 @@ void ServiceClient::fetchStatus()
         m_listeningPort = status.value(QStringLiteral("port"), -1).toInt();
         m_mutedNotificationApps = decodedMap(status.value(QStringLiteral("mutedNotificationApps")));
         m_networkIssue = status.value(QStringLiteral("networkIssue")).toString();
+        m_canRetryNetwork = status.value(QStringLiteral("canRetryNetwork")).toBool();
         m_state = status.value(QStringLiteral("state")).toString();
         m_detail = status.value(QStringLiteral("detail")).toString();
         if (recovered) {

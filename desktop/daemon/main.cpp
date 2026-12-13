@@ -36,8 +36,10 @@ int main(int argc, char *argv[])
         return 2;
     }
     QTimer readinessRetry;
+    readinessRetry.setSingleShot(true);
     readinessRetry.setInterval(30000);
     const auto startNetwork = [&service, &network, &discovery, &readinessRetry, &repository]() {
+        readinessRetry.stop();
         linkdeck::SecretServiceStore secrets;
         const linkdeck::IdentityLoad identity = linkdeck::loadOrCreateDesktopIdentity(
             secrets, !repository.devices().isEmpty());
@@ -55,7 +57,6 @@ int main(int argc, char *argv[])
         if (ready) {
             discovery.publish(network.port());
             service.setNetworkState({}, QStringLiteral("Ready for secure local pairing"));
-            readinessRetry.stop();
             return;
         }
         if (identity.identity)
@@ -64,10 +65,10 @@ int main(int argc, char *argv[])
             service.setNetworkState(QStringLiteral("identity"), identity.detail);
         else
             service.setNetworkState(QStringLiteral("keyring"), QStringLiteral("Secure credential storage is unavailable or locked"));
-        if (!readinessRetry.isActive())
-            readinessRetry.start();
+        readinessRetry.start();
     };
-    QObject::connect(&readinessRetry, &QTimer::timeout, &app, startNetwork);
+    QObject::connect(&readinessRetry, &QTimer::timeout, &service, &linkdeck::Service::RetryNetwork);
+    QObject::connect(&service, &linkdeck::Service::networkRetryRequested, &app, startNetwork);
     QTimer::singleShot(0, &app, startNetwork);
     return app.exec();
 }

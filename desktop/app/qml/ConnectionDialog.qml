@@ -9,20 +9,32 @@ C.Popup {
     anchors.centerIn: parent
     width: Math.min(540, parent.width - 32)
     height: Math.min(parent.height - 32, body.implicitHeight + header.height + footer.height + 2 * Theme.space2 + verticalPadding * 2)
-    padding: Theme.space3
+    readonly property bool compact: parent.height < 600
+    padding: compact ? Theme.space2 : Theme.space3
     modal: true
     focus: true
     readonly property bool listening: Service.available && Service.listeningPort > 0
     readonly property bool current: listening && Service.devicesCurrent
     readonly property bool offline: Service.deviceInfo.some(phone => !phone.online)
+    readonly property bool ready: current && !offline
+    readonly property bool canStart: !Service.available && Service.startupAvailable
+    readonly property bool blocked: Service.available && !listening && Service.networkIssue !== ""
+    readonly property bool busy: checked === ""
     property string checked: ""
-    function check(): void {
+    property string attempt: ""
+    function check(recover: bool): void {
+        attempt = recover && canStart ? "service" : recover && Service.canRetryNetwork ? Service.networkIssue : "";
         checked = "";
-        Service.checkConnection();
+        if (attempt)
+            Service.recoverConnection();
+        else
+            Service.checkConnection();
     }
     onOpened: {
         view.contentItem.contentY = 0;
-        check();
+        if (!Service.available)
+            Service.refreshStartup();
+        check(false);
         dismiss.forceActiveFocus();
     }
     Connections {
@@ -49,7 +61,7 @@ C.Popup {
         property string note: ""
         Layout.fillWidth: true
         spacing: 12
-        Layout.minimumHeight: 44
+        Layout.minimumHeight: dialog.compact ? 40 : 44
         Rectangle {
             Layout.preferredWidth: 10
             Layout.preferredHeight: 10
@@ -85,6 +97,8 @@ C.Popup {
         border.color: Theme.outline
     }
     contentItem: ColumnLayout {
+        Accessible.role: Accessible.Dialog
+        Accessible.name: qsTr("Connection check")
         spacing: Theme.space2
         RowLayout {
             id: header
@@ -104,6 +118,7 @@ C.Popup {
         }
         C.ScrollView {
             id: view
+            objectName: "connectionResults"
             Layout.fillWidth: true
             Layout.fillHeight: true
             contentWidth: availableWidth
@@ -111,40 +126,78 @@ C.Popup {
             ColumnLayout {
                 id: body
                 width: view.availableWidth - 10
-                spacing: 8
+                spacing: dialog.compact ? 6 : 8
                 Rectangle {
                     Layout.fillWidth: true
-                    implicitHeight: advice.implicitHeight + 32
+                    implicitHeight: guidance.implicitHeight + 28
                     color: Theme.accentSoft
                     radius: Theme.radius
-                    Label {
-                        id: advice
-                        objectName: "connectionAdvice"
+                    ColumnLayout {
+                        id: guidance
                         anchors.fill: parent
-                        anchors.margins: 16
-                        lineHeight: 1.2
-                        text: {
-                            if (!Service.available)
-                                return qsTr("Start the LinkDeck background service on this PC. If you installed the desktop package, run systemctl --user start linkdeckd.service in a terminal.");
-                            if (!dialog.listening) {
-                                switch (Service.networkIssue) {
-                                case "listener":
-                                    return qsTr("LinkDeck couldn’t open its network port. Close any other running copy of linkdeckd. The service retries automatically.");
-                                case "identity":
-                                    return qsTr("This PC’s saved identity is missing. Unlock or restore the original keyring so paired phones can recognize this PC.");
-                                case "keyring":
-                                    return qsTr("Unlock your desktop keyring so LinkDeck can load its credentials. The service retries automatically.");
-                                default:
-                                    return Service.detail || qsTr("Waiting for the secure connection to start.");
+                        anchors.margins: 14
+                        spacing: 5
+                        RowLayout {
+                            spacing: 8
+                            LineIcon {
+                                name: dialog.busy ? "refresh" : dialog.ready ? "check"
+                                    : dialog.current ? "phone" : "computer"
+                                color: Theme.accent
+                                Layout.preferredWidth: 18
+                                Layout.preferredHeight: 18
+                            }
+                            Label {
+                                objectName: "connectionSummary"
+                                Layout.fillWidth: true
+                                font.weight: Font.DemiBold
+                                Accessible.role: Accessible.Heading
+                                text: {
+                                    if (dialog.busy)
+                                        return dialog.attempt === "service" ? qsTr("Starting the service…")
+                                            : dialog.attempt ? qsTr("Retrying the connection…") : qsTr("Checking the connection…");
+                                    if (!Service.available)
+                                        return dialog.attempt === "service" ? qsTr("The service didn’t respond") : qsTr("Desktop service unavailable");
+                                    if (dialog.blocked)
+                                        return dialog.attempt === Service.networkIssue ? qsTr("Still unable to connect") : qsTr("This PC needs attention");
+                                    if (!dialog.listening) return qsTr("Preparing this PC");
+                                    if (!Service.devicesCurrent) return qsTr("Phone status unavailable");
+                                    if (!Service.deviceCount) return qsTr("Ready to pair");
+                                    return dialog.offline ? qsTr("Check the connection on your phone") : qsTr("Connected");
                                 }
                             }
-                            if (!Service.devicesCurrent)
-                                return qsTr("Phone status is unavailable. Check again to refresh your paired devices.");
-                            if (!Service.deviceCount)
-                                return qsTr("This PC is ready. Close this check and select Show QR code to begin pairing.");
-                            if (dialog.offline)
-                                return qsTr("Use the same local network on both devices. Keep LinkDeck open on the offline phone and select Check again.");
-                            return qsTr("All paired phones are connected. Calls and messages use a separate Bluetooth connection.");
+                        }
+                        Label {
+                            objectName: "connectionAdvice"
+                            Layout.fillWidth: true
+                            lineHeight: 1.15
+                            text: {
+                                if (!Service.available) {
+                                    if (dialog.canStart && (dialog.busy || dialog.attempt !== "service"))
+                                        return qsTr("Start LinkDeck’s background service for this session. Your login settings stay the same.");
+                                    if (dialog.canStart)
+                                        return qsTr("Try again or check the service in a terminal with systemctl --user status linkdeckd.service.");
+                                    return qsTr("Check that the LinkDeck desktop package is installed. If you built LinkDeck from source, start linkdeckd and check again.");
+                                }
+                                if (!dialog.listening) {
+                                    switch (Service.networkIssue) {
+                                    case "listener":
+                                        return qsTr("LinkDeck couldn’t open its network port. Close any other running copy of linkdeckd.");
+                                    case "identity":
+                                        return qsTr("This PC’s saved identity is missing. Unlock or restore the original keyring so paired phones can recognize this PC.");
+                                    case "keyring":
+                                        return qsTr("Unlock your desktop keyring so LinkDeck can load this PC’s saved credentials.");
+                                    default:
+                                        return Service.detail || qsTr("Waiting for the secure connection to start.");
+                                    }
+                                }
+                                if (!Service.devicesCurrent)
+                                    return qsTr("Phone status is unavailable. Check again to refresh your paired devices.");
+                                if (!Service.deviceCount)
+                                    return qsTr("Select Show QR code in setup to pair your phone.");
+                                if (dialog.offline)
+                                    return qsTr("Use the same local network. In LinkDeck on Android, tap Settings → Connection → Check connection. Turn on Keep connected to reconnect automatically.");
+                                return qsTr("All paired phones are connected. Calls and messages use a separate Bluetooth connection.");
+                            }
                         }
                     }
                 }
@@ -188,16 +241,24 @@ C.Popup {
             Label {
                 Layout.fillWidth: true
                 color: Theme.secondaryText
-                text: dialog.checked ? qsTr("Checked at %1").arg(dialog.checked) : qsTr("Checking…")
+                text: dialog.busy ? qsTr("Checking…") : dialog.blocked ? qsTr("LinkDeck retries automatically")
+                    : qsTr("Checked at %1").arg(dialog.checked)
             }
             NavButton {
-                id: retry
                 objectName: "checkAgain"
-                label: qsTr("Check again")
-                symbol: "refresh"
+                label: dialog.canStart ? qsTr("Start service") : Service.canRetryNetwork ? qsTr("Retry now") : qsTr("Check again")
+                symbol: dialog.canStart ? "play" : "refresh"
+                current: !dialog.ready
+                enabled: !dialog.busy
+                onClicked: dialog.check(true)
+            }
+            NavButton {
+                objectName: "connectionDone"
+                visible: dialog.ready && !dialog.busy
+                label: Service.deviceCount ? qsTr("Done") : qsTr("Back to setup")
+                symbol: Service.deviceCount ? "check" : "back"
                 current: true
-                enabled: dialog.checked !== ""
-                onClicked: dialog.check()
+                onClicked: dialog.close()
             }
         }
     }

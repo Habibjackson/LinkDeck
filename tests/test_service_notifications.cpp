@@ -25,6 +25,31 @@ public slots:
 class ServiceNotificationsTest final : public QObject {
     Q_OBJECT
 private slots:
+    void retriesOnlyBlockedConnectionsAndPreservesPairings() {
+        DeviceRepository repository(QStringLiteral(":memory:"));
+        QVERIFY(repository.addDevice({"phone", "Phone", "android", "pin", {}}));
+        NetworkServer network(&repository);
+        Service service(&repository, &network);
+        QSignalSpy retries(&service, &Service::networkRetryRequested);
+        QVERIFY(!service.Status().value("canRetryNetwork").toBool());
+        service.RetryNetwork();
+        QCOMPARE(retries.count(), 0);
+        service.setNetworkState("keyring", "Locked");
+        QVERIFY(service.Status().value("canRetryNetwork").toBool());
+        service.RetryNetwork();
+        QCOMPARE(retries.count(), 1);
+        QCOMPARE(service.Status().value("state").toString(), "initializing");
+        QVERIFY(!service.Status().value("canRetryNetwork").toBool());
+        service.RetryNetwork();
+        QCOMPARE(retries.count(), 1);
+        service.setNetworkState("listener", "Port in use");
+        service.RetryNetwork();
+        QCOMPARE(retries.count(), 2);
+        service.setNetworkState({}, "Ready");
+        service.RetryNetwork();
+        QCOMPARE(retries.count(), 2);
+        QCOMPARE(repository.devices().size(), 1);
+    }
     void statusDistinguishesNetworkIssuesAndClearsOnRecovery() {
         DeviceRepository repository(QStringLiteral(":memory:"));
         NetworkServer network(&repository);
