@@ -29,13 +29,16 @@ Item {
             anchors.leftMargin: Theme.space2
             anchors.verticalCenter: parent.verticalCenter
             spacing: 8
-            LineIcon {
-                name: "phone"
-                width: 16
-                height: 16
-                color: Theme.accent
+            Image {
+                objectName: "windowBrand"
+                source: "assets/linkdeck.svg"
+                sourceSize: Qt.size(48, 48)
+                width: 18
+                height: 18
+                Accessible.ignored: true
             }
             Text {
+                anchors.verticalCenter: parent.verticalCenter
                 text: qsTr("LinkDeck")
                 color: Theme.secondaryText
                 font.pixelSize: 12

@@ -119,7 +119,7 @@ Item {
                                 height: 20
                                 anchors.verticalCenter: parent.verticalCenter
                                 name: topTab.modelData.symbol
-                                color: Theme.text
+                                color: topTab.tabSelected ? Theme.accent : Theme.secondaryText
                             }
                             Text {
                                 visible: !header.iconsOnly
@@ -151,7 +151,7 @@ Item {
             }
             IconButton {
                 label: qsTr("Transfers")
-                iconName: "files"
+                iconName: "transfers"
                 selected: header.page === 2
                 onClicked: header.pageRequested(2)
             }

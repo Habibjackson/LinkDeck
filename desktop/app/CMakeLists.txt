@@ -52,8 +52,10 @@ qt_add_qml_module(linkdeck
         qml/PhoneActions.qml
         qml/ContactDialer.qml
     RESOURCES
+        qml/assets/linkdeck.svg
         qml/assets/home-landscape.svg
         qml/assets/phone-wallpaper.svg
 )
 
 install(TARGETS linkdeck RUNTIME DESTINATION bin)
+install(FILES qml/assets/linkdeck.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)

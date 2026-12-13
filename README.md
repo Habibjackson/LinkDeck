@@ -163,9 +163,9 @@ Calls and messages use a separate Bluetooth connection.
 
 On desktops with a system tray, closing the window keeps LinkDeck in the tray.
 Choose **Open LinkDeck** or launch the app again to restore the same window.
-The phone icon is blue when connected and gray with a slash when offline.
-An amber exclamation mark means a transfer needs approval. Choose **Review
-transfers** to inspect the request before accepting or declining it.
+The tray shows the LinkDeck logo when connected. A slash badge means the
+phone is offline. An amber exclamation mark means a transfer needs approval.
+Choose **Review transfers** to inspect the request before accepting or declining it.
 The tray menu also lets you send files, share text and links, sync a phone,
 or start and stop ringing. With multiple phones, check the name beside each
 sync or ring action.

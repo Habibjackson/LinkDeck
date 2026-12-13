@@ -23,6 +23,9 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.annotation.TargetApi
+import androidx.core.graphics.PathParser
+import androidx.core.graphics.withTranslation
+import org.linkdeck.app.R
 
 internal enum class MobilePage(val title: String, val tab: Int, val isDetail: Boolean = false) {
     HOME("LinkDeck", 0), TRANSFERS("Transfers", 1), SETTINGS("Settings", 2),
@@ -34,9 +37,9 @@ internal class MobileLayout(activity: Activity, navigate: (MobilePage) -> Unit, 
     private val context = activity
     val root = AppStyle.verticalList(context).apply { setBackgroundColor(AppStyle.canvas) }
     private val headerTitle = AppStyle.label(context, size = 22f, color = AppStyle.text, medium = true)
-    private val brandIcon = iconView(context, MobileIcon.LINK, AppStyle.accent, 22).apply {
-        background = AppStyle.shape(context, AppStyle.accentWash, 13)
-        setPadding(dp(9), dp(9), dp(9), dp(9))
+    private val brandIcon = ImageView(context).apply {
+        setImageResource(R.mipmap.ic_linkdeck)
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
     }
     private val back = Button(context).apply {
         contentDescription = "Go back"
@@ -213,8 +216,22 @@ internal fun destinationRow(context: Context, icon: MobileIcon, title: String, d
     addView(iconView(context, MobileIcon.FORWARD, AppStyle.muted, 19))
 }
 
-internal enum class MobileIcon {
-    LINK, HOME, TRANSFERS, SETTINGS, MONITOR, FILE, SEND, RECEIVE, DATA, BELL, PHONE, BACK, FORWARD;
+/** Rounded 24-unit paths matching the desktop navigation and action icons. */
+internal enum class MobileIcon(data: String) {
+    HOME("M3 10.5Q3 9.4 4 8.6L10.5 3.5Q12 2.3 13.5 3.5L20 8.6Q21 9.4 21 10.5V19Q21 21 19 21H5Q3 21 3 19Z M9.5 17H14.5"),
+    TRANSFERS("M3 8H20L15 3 M21 16H4L9 21"),
+    SETTINGS("M3 7H6 M12 7H21 M3 17H12 M18 17H21 M12 7A3 3 0 1 1 6 7A3 3 0 1 1 12 7Z M18 17A3 3 0 1 1 12 17A3 3 0 1 1 18 17Z"),
+    MONITOR("M5 3.5H19Q21.5 3.5 21.5 6V14Q21.5 16.5 19 16.5H5Q2.5 16.5 2.5 14V6Q2.5 3.5 5 3.5Z M12 17V20.5 M7.5 20.5H16.5"),
+    FILE("M5 5Q5 2.5 7.5 2.5H14L19 7.5V19Q19 21.5 16.5 21.5H7.5Q5 21.5 5 19Z M14 3V8H19 M9 12H15 M9 16H13"),
+    SEND("M3 10L20 3Q21.5 2.5 21 4L14 21L10.5 13.5Z M10.5 13.5L16 8"),
+    RECEIVE("M12 3V15 M7.5 10.5L12 15L16.5 10.5 M3.5 15V18Q3.5 21 6.5 21H17.5Q20.5 21 20.5 18V15"),
+    DATA("M7 3H17Q21 3 21 7V17Q21 21 17 21H7Q3 21 3 17V7Q3 3 7 3Z M3.5 17L8 12.5Q9 11.5 10 12.5L16.5 19 M13.5 16L16 13.5Q17 12.5 18 13.5L21 16.5 M16.5 8.5A1.5 1.5 0 1 1 13.5 8.5A1.5 1.5 0 1 1 16.5 8.5Z"),
+    BELL("M4 17Q6 14 6 10C6 1 18 1 18 10Q18 14 20 17Z M10 20Q12 22 14 20"),
+    PHONE("M8.5 2.5H15.5Q18.5 2.5 18.5 5.5V18.5Q18.5 21.5 15.5 21.5H8.5Q5.5 21.5 5.5 18.5V5.5Q5.5 2.5 8.5 2.5Z M10.5 18H13.5"),
+    BACK("M14.5 5.5L8 12L14.5 18.5"),
+    FORWARD("M9.5 5.5L16 12L9.5 18.5");
+
+    private val outline: Path = PathParser.createPathFromPathData(data)
 
     fun drawable(context: Context, color: Int, size: Int = 22): Drawable {
         val pixels = AppStyle.dp(context, size)
@@ -222,90 +239,16 @@ internal enum class MobileIcon {
             private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 this.color = color
                 style = Paint.Style.STROKE
-                strokeWidth = 1.65f
+                strokeWidth = 1.85f
                 strokeCap = Paint.Cap.ROUND
                 strokeJoin = Paint.Join.ROUND
             }
-            private val path = Path()
 
             override fun draw(canvas: Canvas) {
-                fun line(vararg coordinates: Int) {
-                    path.reset()
-                    path.moveTo(coordinates[0].toFloat(), coordinates[1].toFloat())
-                    for (index in 2 until coordinates.size step 2)
-                        path.lineTo(coordinates[index].toFloat(), coordinates[index + 1].toFloat())
-                    canvas.drawPath(path, paint)
+                canvas.withTranslation(bounds.left.toFloat(), bounds.top.toFloat()) {
+                    scale(bounds.width() / 24f, bounds.height() / 24f)
+                    drawPath(outline, paint)
                 }
-                canvas.save()
-                canvas.translate(bounds.left.toFloat(), bounds.top.toFloat())
-                canvas.scale(bounds.width() / 24f, bounds.height() / 24f)
-                when (this@MobileIcon) {
-                    LINK -> {
-                        canvas.drawArc(2f, 7f, 13f, 17f, 55f, 250f, false, paint)
-                        canvas.drawArc(11f, 7f, 22f, 17f, 235f, 250f, false, paint)
-                        line(8, 12, 16, 12)
-                    }
-                    HOME -> {
-                        line(3, 10, 12, 3, 21, 10, 20, 10, 20, 21, 4, 21, 4, 10)
-                        line(10, 21, 10, 15, 14, 15, 14, 21)
-                    }
-                    TRANSFERS -> {
-                        line(4, 8, 20, 8, 16, 4)
-                        line(20, 16, 4, 16, 8, 20)
-                    }
-                    SETTINGS -> {
-                        line(4, 5, 20, 5)
-                        line(4, 12, 20, 12)
-                        line(4, 19, 20, 19)
-                        line(8, 3, 8, 7)
-                        line(16, 10, 16, 14)
-                        line(10, 17, 10, 21)
-                    }
-                    MONITOR -> {
-                        canvas.drawRoundRect(2f, 3f, 22f, 17f, 2f, 2f, paint)
-                        line(12, 17, 12, 21)
-                        line(8, 21, 16, 21)
-                    }
-                    FILE -> {
-                        line(5, 2, 14, 2, 19, 7, 19, 22, 5, 22, 5, 2)
-                        line(14, 2, 14, 7, 19, 7)
-                        line(9, 12, 15, 12)
-                        line(9, 16, 13, 16)
-                    }
-                    SEND -> {
-                        line(3, 11, 21, 3, 13, 21, 11, 13, 3, 11)
-                        line(11, 13, 17, 7)
-                    }
-                    RECEIVE -> {
-                        line(12, 3, 12, 15)
-                        line(8, 11, 12, 15, 16, 11)
-                        line(4, 15, 4, 21, 20, 21, 20, 15)
-                    }
-                    DATA -> {
-                        canvas.drawRoundRect(3f, 4f, 21f, 20f, 2f, 2f, paint)
-                        canvas.drawCircle(9f, 9f, 1.4f, paint)
-                        line(5, 17, 10, 13, 13, 15, 17, 11, 20, 15)
-                    }
-                    BELL -> {
-                        path.reset()
-                        path.moveTo(4f, 18f)
-                        path.lineTo(6f, 15f)
-                        path.lineTo(6f, 10f)
-                        path.cubicTo(6f, 2f, 18f, 2f, 18f, 10f)
-                        path.lineTo(18f, 15f)
-                        path.lineTo(20f, 18f)
-                        path.close()
-                        canvas.drawPath(path, paint)
-                        line(10, 21, 14, 21)
-                    }
-                    PHONE -> {
-                        canvas.drawRoundRect(6f, 2f, 18f, 22f, 3f, 3f, paint)
-                        line(10, 18, 14, 18)
-                    }
-                    BACK -> line(14, 6, 8, 12, 14, 18)
-                    FORWARD -> line(9, 6, 15, 12, 9, 18)
-                }
-                canvas.restore()
             }
 
             override fun getIntrinsicWidth() = pixels

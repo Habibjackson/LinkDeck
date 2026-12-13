@@ -37,7 +37,7 @@
     <application
         android:name=".LinkDeckApplication"
         android:label="LinkDeck"
-        android:icon="@drawable/ic_linkdeck"
+        android:icon="@mipmap/ic_linkdeck"
         android:usesCleartextTraffic="false">
         <activity
             android:name="com.journeyapps.barcodescanner.CaptureActivity"
@@ -64,7 +64,7 @@
             android:name=".ShareToPc"
             android:targetActivity=".MainActivity"
             android:label="Send to PC"
-            android:icon="@drawable/ic_linkdeck"
+            android:icon="@mipmap/ic_linkdeck"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />

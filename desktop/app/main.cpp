@@ -4,6 +4,7 @@
 #include <QApplication>
 #include <QDBusConnection>
 #include <QDBusMessage>
+#include <QIcon>
 #include <QQmlApplicationEngine>
 #include <QQuickWindow>
 
@@ -13,6 +14,9 @@ int main(int argc, char *argv[])
     QApplication::setQuitOnLastWindowClosed(false);
     QCoreApplication::setOrganizationName(QStringLiteral("LinkDeck"));
     QCoreApplication::setApplicationName(QStringLiteral("LinkDeck"));
+
+    QGuiApplication::setDesktopFileName(QStringLiteral("linkdeck"));
+    QGuiApplication::setWindowIcon(QIcon(QStringLiteral(":/qt/qml/LinkDeck/qml/assets/linkdeck.svg")));
 
     auto bus = QDBusConnection::sessionBus();
     const auto name = QStringLiteral("org.linkdeck.Desktop1");

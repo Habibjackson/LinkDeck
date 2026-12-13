@@ -995,10 +995,12 @@ private slots:
         QVERIFY(menu);
         const auto action = [menu](const QString &name) { return menu->findChild<QAction *>(name); };
         QVERIFY(!tray.icon().isNull());
+        const auto normalIcon = tray.icon().pixmap(22, 22).toImage();
+        QVERIFY(!normalIcon.isNull());
+        QTRY_VERIFY(item("windowBrand") && item("windowBrand")->property("status").toInt() == 1);
         QVERIFY(tray.toolTip().contains("83%"));
         QVERIFY(action("share") && action("transfers") && action("settings") && action("send"));
         QVERIFY(action("sync") && action("ring") && action("ring")->isEnabled());
-        const auto normalIcon = tray.icon().cacheKey();
         window->setProperty("trayAvailable", true);
         window->close();
         QTRY_VERIFY(!window->isVisible());
@@ -1016,7 +1018,8 @@ private slots:
         client->refresh();
         QTRY_VERIFY(action("transfers")->text().contains("(1)"));
         QVERIFY(!tray.toolTip().contains("Private name"));
-        QVERIFY(tray.icon().cacheKey() != normalIcon);
+        const auto approvalIcon = tray.icon().pixmap(22, 22).toImage();
+        QVERIFY(!approvalIcon.isNull() && approvalIcon != normalIcon);
         action("transfers")->trigger();
         QCOMPARE(window->property("page").toInt(), 2);
         QTRY_COMPARE(item("transferHistory")->property("currentIndex").toInt(), 0);
@@ -1024,6 +1027,8 @@ private slots:
         service.online = false;
         client->refresh();
         QTRY_VERIFY(tray.toolTip().contains("Offline"));
+        const auto offlineIcon = tray.icon().pixmap(22, 22).toImage();
+        QVERIFY(!offlineIcon.isNull() && offlineIcon != normalIcon && offlineIcon != approvalIcon);
         QVERIFY(!action("ring")->isEnabled());
         QVERIFY(!action("sync")->isEnabled());
         QVERIFY(action("send")->isEnabled());

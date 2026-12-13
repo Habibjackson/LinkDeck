@@ -10,28 +10,24 @@ namespace linkdeck {
 namespace {
 enum IconState { Offline, Connected, Approval };
 
-QIcon phoneIcon(IconState state)
+QIcon trayIcon(IconState state)
 {
-    QPixmap pixmap(64, 64);
-    pixmap.fill(Qt::transparent);
+    QPixmap pixmap(QStringLiteral(":/qt/qml/LinkDeck/qml/assets/linkdeck.svg"));
+    if (state == Connected || pixmap.isNull()) return QIcon(pixmap);
+
     QPainter painter(&pixmap);
     painter.setRenderHint(QPainter::Antialiasing);
-    const QColor ink(QStringLiteral("#102d42"));
-    const QColor fill(state == Approval ? QStringLiteral("#ffcc77")
-        : state == Connected ? QStringLiteral("#4cc2ff") : QStringLiteral("#bcc5cd"));
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(fill);
-    painter.drawRoundedRect(QRectF(3, 3, 58, 58), 15, 15);
-    painter.setBrush(ink);
-    painter.drawRoundedRect(QRectF(17, 10, 30, 44), 6, 6);
-    painter.setPen(QPen(fill, 5, Qt::SolidLine, Qt::RoundCap));
+    painter.setWindow(0, 0, 64, 64);
+    const QColor ink(QStringLiteral("#211944"));
+    painter.setPen(QPen(ink, 2));
+    painter.setBrush(state == Approval ? QColor("#ffce6b") : QColor("#e1e5ef"));
+    painter.drawEllipse(QPointF(48, 48), 15, 15);
+    painter.setPen(QPen(ink, 4, Qt::SolidLine, Qt::RoundCap));
     if (state == Approval) {
-        painter.drawLine(32, 19, 32, 33);
-        painter.drawPoint(32, 43);
-    } else if (state == Connected) {
-        painter.drawLine(26, 46, 38, 46);
+        painter.drawLine(48, 40, 48, 49);
+        painter.drawPoint(48, 56);
     } else {
-        painter.drawLine(17, 48, 47, 16);
+        painter.drawLine(42, 54, 54, 42);
     }
     painter.end();
     return QIcon(pixmap);
@@ -143,7 +139,7 @@ void TrayController::refresh()
     const auto state = pending ? Approval : online ? Connected : Offline;
     if (state != m_iconState) {
         m_iconState = state;
-        setIcon(phoneIcon(state));
+        setIcon(trayIcon(state));
     }
     m_status->setText(status);
     QString tooltip = tr("LinkDeck") + QLatin1Char('\n') + status.replace(QLatin1String("&&"), QLatin1String("&"));

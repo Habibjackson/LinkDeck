@@ -20,6 +20,7 @@ import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 import android.util.Log
 import org.linkdeck.app.MainActivity
+import org.linkdeck.app.R
 import org.linkdeck.app.discovery.DesktopDiscovery
 import org.linkdeck.app.notifications.NotificationBridge
 import org.linkdeck.app.notifications.NotificationEvent
@@ -491,7 +492,7 @@ class DesktopConnectionService : Service() {
             Intent(this, DesktopConnectionService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_IMMUTABLE)
         return Notification.Builder(this, CHANNEL)
-            .setSmallIcon(android.R.drawable.stat_notify_sync)
+            .setSmallIcon(R.drawable.ic_linkdeck_status)
             .setContentTitle("LinkDeck")
             .setContentText(message)
             .setContentIntent(openIntent)
