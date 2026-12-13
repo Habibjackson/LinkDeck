@@ -32,6 +32,10 @@ behavior need physical tests. A package update did restart the phone's
 foreground service and reconnect it on the tested Samsung. A paired phone can
 also verify and save a manual
 desktop address when multicast discovery is blocked.
+Open **Transfers → Text and links** (the copy icon in narrow windows) to send
+text or HTTP(S) links up to 16 KiB to a paired phone, copy received items,
+or clear received history or pending shares across all phones. On Android,
+open **Transfers → Receive → Check for text and links**.
 Desktop-to-phone text waits in a per-device queue until the phone app fetches
 it and the user taps Copy. Phone-to-desktop text arrives immediately.
 The phone can discard incomplete private downloads without touching verified

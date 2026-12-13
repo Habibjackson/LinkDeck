@@ -14,6 +14,7 @@ qt_add_qml_module(linkdeck
     SOURCES PairingQr.h CommunicationController.h SnapshotListModel.h
     QML_FILES
         qml/Main.qml
+        qml/ShareDialog.qml
         qml/WindowChrome.qml
         qml/WindowResizeEdges.qml
         qml/Theme.qml

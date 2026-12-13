@@ -846,8 +846,14 @@ void ServiceClient::fetchOutgoingShares()
 
 void ServiceClient::queueShare(const QString &deviceId, const QString &text)
 {
-    if (!m_available || deviceId.isEmpty() || text.trimmed().isEmpty())
+    const QString value = text.trimmed();
+    if (!m_available || deviceId.isEmpty() || value.isEmpty() || value.toUtf8().size() > 16384) {
+        m_shareStatus = !m_available ? tr("Desktop service unavailable")
+                                    : tr("Choose a phone and enter up to 16 KiB of text.");
+        emit outgoingSharesChanged();
+        emit shareQueued(false);
         return;
+    }
     QDBusInterface service(QString::fromLatin1(ServiceName), QString::fromLatin1(ObjectPath),
         QString::fromLatin1(ServiceName), QDBusConnection::sessionBus());
     auto *watcher = new QDBusPendingCallWatcher(
@@ -855,10 +861,11 @@ void ServiceClient::queueShare(const QString &deviceId, const QString &text)
     connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher]() {
         QDBusPendingReply<QString> reply = *watcher;
         watcher->deleteLater();
-        m_shareStatus = reply.isError() || reply.value().isEmpty()
-            ? QStringLiteral("Could not queue the share")
-            : QStringLiteral("Queued for the phone. Open LinkDeck there to copy it.");
+        const bool success = !reply.isError() && !reply.value().isEmpty();
+        m_shareStatus = success ? tr("Queued. On Android, open Transfers → Receive to copy it.")
+                                : tr("Could not queue the share. Try again.");
         emit outgoingSharesChanged();
+        emit shareQueued(success);
         fetchOutgoingShares();
     });
 }

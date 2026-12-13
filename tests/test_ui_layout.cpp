@@ -4,6 +4,7 @@
 #include "SnapshotListModel.h"
 #include <QApplication>
 #include <QBuffer>
+#include <QClipboard>
 #include <QDBusConnection>
 #include <QDir>
 #include <QImage>
@@ -12,6 +13,7 @@
 #include <QQmlApplicationEngine>
 #include <QQuickItem>
 #include <QQuickWindow>
+#include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
 using namespace linkdeck;
@@ -21,6 +23,8 @@ class LayoutPhoneService : public QObject {
     Q_CLASSINFO("D-Bus Interface", "org.linkdeck.Service1")
 public:
     QVariantList contacts, media, notifications;
+    QString shareTarget, shareText;
+    bool rejectShare = true;
     bool online = true;
     bool hasPhone = true;
     int invitations = 0;
@@ -37,8 +41,22 @@ public slots:
     QVariantList RecentPhoneCalls() { return {}; }
     QVariantList SelectedMediaPage(int offset, int limit) { return media.mid(offset, limit); }
     QVariantList Notifications() { return notifications; }
-    QVariantList SharedItems() { return {}; }
-    QVariantList OutgoingShares() { return {}; }
+    QVariantList SharedItems() {
+        return {QVariantMap{{"deviceName", "Phone"}, {"text", "<b>literal text</b>"}}};
+    }
+    QString QueueShare(const QString &deviceId, const QString &text) {
+        shareTarget = deviceId;
+        shareText = text;
+        return rejectShare ? QString{} : QStringLiteral("queued");
+    }
+    QVariantList OutgoingShares() {
+        if (rejectShare || shareText.isEmpty()) return {};
+        return {QVariantMap{{"deviceName", "Phone"}, {"text", shareText}}};
+    }
+    bool ClearOutgoingShares() {
+        shareText.clear();
+        return true;
+    }
     QVariantList OutgoingFiles() { return {}; }
     QVariantList Photos() { return {}; }
     QVariantList Transfers() { return {}; }
@@ -139,6 +157,53 @@ private slots:
         }
         if (pageId == 8) { auto *input = item("messageInput"); QVERIFY(input && input->isVisible()); QVERIFY(bounds.contains(rect(input))); QVERIFY(input->height() >= 64); }
         if (width == 640 || width == 1280) shot(QString("%1x%2-page%3").arg(width).arg(height).arg(pageId));
+    }
+    void textSharingPreservesFailedDraftAndCopiesOnRequest() {
+        page(2, 640, 520);
+        auto *open = item("openShares");
+        QVERIFY(open && open->isVisible());
+        QVERIFY(QRectF(0, 0, 640, 520).contains(rect(open)));
+        QTest::mouseClick(window, Qt::LeftButton, {}, rect(open).center().toPoint());
+        QTRY_VERIFY(item("shareDraft") && item("copyShare"));
+        auto *draft = item("shareDraft");
+        auto *send = item("sendShare");
+        QVERIFY(send && !send->isEnabled());
+        QVERIFY(QMetaObject::invokeMethod(item("copyShare"), "clicked"));
+        QCOMPARE(QApplication::clipboard()->text(), QStringLiteral("<b>literal text</b>"));
+        QSignalSpy queued(client, &ServiceClient::shareQueued);
+        draft->setProperty("text", QString(8193, QChar(0x00e9)));
+        QVERIFY(send->isEnabled());
+        QVERIFY(QMetaObject::invokeMethod(send, "clicked"));
+        QCOMPARE(queued.size(), 1);
+        QVERIFY(!queued.takeFirst().first().toBool());
+        QVERIFY(service.shareTarget.isEmpty());
+
+        const QString link = QStringLiteral("https://example.org/notes");
+        draft->setProperty("text", link);
+        QVERIFY(QMetaObject::invokeMethod(send, "clicked"));
+        QTRY_COMPARE(queued.size(), 1);
+        QVERIFY(!queued.takeFirst().first().toBool());
+        QCOMPARE(draft->property("text").toString(), link);
+        service.rejectShare = false;
+        QVERIFY(QMetaObject::invokeMethod(send, "clicked"));
+        QTRY_COMPARE(queued.size(), 1);
+        QVERIFY(queued.takeFirst().first().toBool());
+        QCOMPARE(service.shareTarget, QStringLiteral("phone"));
+        QCOMPARE(service.shareText, link);
+        QCOMPARE(draft->property("text").toString(), QString{});
+        QVERIFY(!send->isEnabled());
+        QTRY_COMPARE(client->outgoingShares().size(), 1);
+        QTRY_VERIFY(item("clearShares") && item("clearShares")->isVisible());
+        shot("compact-text-sharing");
+        QVERIFY(QMetaObject::invokeMethod(item("clearShares"), "clicked"));
+        auto *confirm = item("confirmClearShares");
+        QVERIFY(confirm && confirm->isVisible());
+        QCOMPARE(service.shareText, link);
+        QVERIFY(QMetaObject::invokeMethod(confirm, "clicked"));
+        QTRY_VERIFY(client->outgoingShares().isEmpty());
+        QCOMPARE(client->sharedItems().size(), 1);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!item("shareDraft") || !item("shareDraft")->isVisible());
     }
     void resizePreservesTypedNumberAndDrawerContents() {
         page(6); auto *dialer = item("contactDialer"); auto *input = item("dialerNumberInput"); QVERIFY(input);

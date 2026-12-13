@@ -15,6 +15,8 @@ Window {
     color: Theme.canvas
     flags: Qt.Window | Qt.FramelessWindowHint
 
+    ShareDialog { id: shareDialog }
+
     property int page: 6
     property var notificationDrafts: ({})
     property int selectedIndex: -1
@@ -1306,6 +1308,7 @@ Window {
                                     Layout.fillWidth: true
                                     spacing: 5
                                     Text {
+                                        visible: root.page !== 2 || detailPane.width >= 370
                                         text: root.sections[root.page].detail
                                         color: Theme.secondaryText
                                         font.family: Theme.fontFamily
@@ -1320,6 +1323,14 @@ Window {
                                     }
                                 }
 
+                                NavButton {
+                                    objectName: "openShares"
+                                    visible: root.page === 2
+                                    compact: detailPane.width < 440
+                                    label: qsTr("Text and links")
+                                    symbol: "copy"
+                                    onClicked: shareDialog.open()
+                                }
                                 NavButton {
                                     Layout.preferredWidth: 52
                                     compact: true

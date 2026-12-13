@@ -149,6 +149,7 @@ signals:
     void pairingChanged();
     void sharedItemsChanged();
     void outgoingSharesChanged();
+    void shareQueued(bool success);
     void notificationsChanged();
     void notificationRetentionChanged();
     void transfersChanged();
