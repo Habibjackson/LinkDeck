@@ -100,6 +100,15 @@ Home shows recent photos, transfers and calls. Transfers awaiting approval
 appear first. Selecting a call opens its details without placing a call.
 Notifications stay in the phone sidebar.
 
+On desktops with a system tray, closing the window keeps LinkDeck in the tray.
+Choose **Open LinkDeck** or launch the app again to restore the same window.
+The phone icon is blue when connected and gray with a slash when offline.
+An amber exclamation mark means a transfer needs approval. Choose **Review
+transfers** to inspect the request before accepting or declining it.
+The tray menu also lets you send files, share text and links, sync a phone,
+or start and stop ringing. With multiple phones, check the name beside each
+sync or ring action.
+
 Press **Ctrl+0** for Home. Ctrl+1 through Ctrl+5 open Calls, Photos, Contacts,
 Transfers and Messages respectively. The folder button opens Transfers and
 the gear opens Settings and paired devices.

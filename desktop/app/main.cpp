@@ -1,13 +1,11 @@
 #include "ServiceClient.h"
+#include "TrayController.h"
 
-#include <QAction>
 #include <QApplication>
-#include <QIcon>
-#include <QMenu>
-#include <QPainter>
+#include <QDBusConnection>
+#include <QDBusMessage>
 #include <QQmlApplicationEngine>
 #include <QQuickWindow>
-#include <QSystemTrayIcon>
 
 int main(int argc, char *argv[])
 {
@@ -15,6 +13,16 @@ int main(int argc, char *argv[])
     QApplication::setQuitOnLastWindowClosed(false);
     QCoreApplication::setOrganizationName(QStringLiteral("LinkDeck"));
     QCoreApplication::setApplicationName(QStringLiteral("LinkDeck"));
+
+    auto bus = QDBusConnection::sessionBus();
+    const auto name = QStringLiteral("org.linkdeck.Desktop1");
+    const auto path = QStringLiteral("/org/linkdeck/Desktop1");
+    const bool primary = bus.registerService(name);
+    if (!primary && bus.isConnected()) {
+        const auto open = QDBusMessage::createMethodCall(name, path, name, QStringLiteral("Open"));
+        if (bus.call(open, QDBus::Block, 3000).type() == QDBusMessage::ReplyMessage)
+            return 0;
+    }
 
     QQmlApplicationEngine engine;
     engine.loadFromModule("LinkDeck", "Main");
@@ -24,43 +32,8 @@ int main(int argc, char *argv[])
     auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
     if (!window || !client)
         return 2;
-    window->setProperty("trayAvailable", QSystemTrayIcon::isSystemTrayAvailable());
-
-    QSystemTrayIcon tray;
-    QMenu menu;
-    QAction *openAction = menu.addAction(QObject::tr("Open LinkDeck"));
-    QAction *quitAction = menu.addAction(QObject::tr("Quit LinkDeck"));
-    QObject::connect(openAction, &QAction::triggered, window, [window]() {
-        window->show();
-        window->raise();
-        window->requestActivate();
-    });
-    QObject::connect(quitAction, &QAction::triggered, client, &linkdeck::ServiceClient::quitAll);
-    QObject::connect(&tray, &QSystemTrayIcon::activated, window,
-        [window](QSystemTrayIcon::ActivationReason reason) {
-            if (reason == QSystemTrayIcon::Trigger || reason == QSystemTrayIcon::DoubleClick) {
-                window->show();
-                window->raise();
-                window->requestActivate();
-            }
-        });
-    QPixmap pixmap(64, 64);
-    pixmap.fill(Qt::transparent);
-    QPainter painter(&pixmap);
-    painter.setRenderHint(QPainter::Antialiasing);
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(QColor(QStringLiteral("#49bda6")));
-    painter.drawRoundedRect(QRectF(4, 4, 56, 56), 15, 15);
-    painter.setBrush(QColor(QStringLiteral("#143039")));
-    painter.drawRoundedRect(QRectF(18, 13, 28, 38), 5, 5);
-    painter.setBrush(QColor(QStringLiteral("#49bda6")));
-    painter.drawEllipse(QPointF(32, 44), 2, 2);
-    painter.end();
-    tray.setIcon(QIcon(pixmap));
-    tray.setContextMenu(&menu);
-    tray.setToolTip(QObject::tr("LinkDeck"));
-    if (QSystemTrayIcon::isSystemTrayAvailable())
-        tray.show();
-
+    linkdeck::TrayController tray(*client, *window);
+    if (primary)
+        bus.registerObject(path, &tray, QDBusConnection::ExportScriptableSlots);
     return app.exec();
 }

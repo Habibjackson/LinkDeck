@@ -48,6 +48,38 @@ Window {
     readonly property bool peoplePage: page === 5 || page === 6 || page === 8
     property bool composingMessage: false
     property var dialerEntryOverride: null
+    function sendFile(): void {
+        if (Service.deviceCount === 1) {
+            Service.chooseFile(String(Service.deviceInfo[0].id));
+        } else {
+            transfersPane.fileSendOpen = true;
+            root.page = 2;
+        }
+    }
+
+    function trayAction(action: string): void {
+        if (needsPairing || pairingOpen || pendingRevokeId !== "")
+            return;
+        phoneDrawer.close();
+        contactsDrawer.close();
+        if (action === "share") {
+            shareDialog.open();
+            return;
+        }
+        shareDialog.close();
+        if (action === "settings") {
+            page = 7;
+        } else if (action === "send") {
+            page = 2;
+            sendFile();
+        } else if (action === "transfers") {
+            page = 2;
+            const pending = Service.transfers.find(item => item.state === "awaiting_approval");
+            if (pending)
+                transfersPane.revealTransfer(String(pending.id));
+        }
+    }
+
     function startPairing() {
         root.pairingOpen = true;
     }
@@ -467,14 +499,7 @@ Window {
                                         sourceComponent: HomePane {
                                             onShareRequested: shareDialog.open()
                                             onPageRequested: target => root.page = target
-                                            onFileRequested: {
-                                                if (Service.deviceCount === 1) {
-                                                    Service.chooseFile(String(Service.deviceInfo[0].id));
-                                                } else {
-                                                    transfersPane.fileSendOpen = true;
-                                                    root.page = 2;
-                                                }
-                                            }
+                                            onFileRequested: root.sendFile()
                                             onTransferRequested: function (fileId) {
                                                 root.page = 2;
                                                 transfersPane.revealTransfer(fileId);

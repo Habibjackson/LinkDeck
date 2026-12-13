@@ -1,7 +1,7 @@
 find_path(QRENCODE_INCLUDE_DIR qrencode.h REQUIRED)
 find_library(QRENCODE_LIBRARY qrencode REQUIRED)
 
-qt_add_executable(linkdeck main.cpp ServiceClient.cpp DeviceListModel.cpp PairingQr.cpp
+qt_add_executable(linkdeck main.cpp TrayController.cpp ServiceClient.cpp DeviceListModel.cpp PairingQr.cpp
     CommunicationController.cpp CommunicationFormat.cpp SnapshotListModel.cpp)
 target_include_directories(linkdeck PRIVATE "${QRENCODE_INCLUDE_DIR}")
 target_link_libraries(linkdeck PRIVATE Qt6::Concurrent Qt6::Core Qt6::DBus Qt6::Qml Qt6::Quick Qt6::Widgets

@@ -1,4 +1,5 @@
 #include "ServiceClient.h"
+#include "TrayController.h"
 #include "CommunicationController.h"
 #include "PairingQr.h"
 #include "SnapshotListModel.h"
@@ -25,13 +26,29 @@ public:
     QVariantList contacts, media, notifications, calls, transfers;
     QString shareTarget, shareText;
     bool rejectShare = true;
+    QString ringTarget, ringValue, syncTarget;
+    bool anotherPhone = false;
     bool online = true;
     bool hasPhone = true;
     int invitations = 0;
     QVariantMap state{{"controlsReady", true}, {"battery", 83}, {"sound", "normal"}, {"mediaEnabled", true}};
 public slots:
     QVariantMap Status() { return {{"state", "ready"}, {"deviceCount", hasPhone ? 1 : 0}}; }
-    QVariantList Devices() { return hasPhone ? QVariantList{QVariantMap{{"id", "phone"}, {"name", "My Android phone"}, {"platform", "Android"}, {"online", online}, {"phoneState", state}, {"lastSeen", "2026-11-13T08:00:00Z"}}} : QVariantList{}; }
+    QVariantList Devices() {
+        if (!hasPhone) return {};
+        QVariantList result{QVariantMap{{"id", "phone"}, {"name", "My Android phone"},
+            {"platform", "Android"}, {"online", online}, {"phoneState", state},
+            {"lastSeen", "2026-11-13T08:00:00Z"}}};
+        if (anotherPhone)
+            result.append(QVariantMap{{"id", "other"}, {"name", "Work & travel"},
+                {"platform", "Android"}, {"online", true}, {"phoneState", state}});
+        return result;
+    }
+    QString ControlPhone(const QString &id, const QString &action, const QString &value) {
+        if (action == "ring") { ringTarget = id; ringValue = value; }
+        return {};
+    }
+    QString RequestPhoneSync(const QString &id) { syncTarget = id; return {}; }
     QString BeginPairing(const QString &) {
         ++invitations;
         return QStringLiteral(R"({"manualCode":"000G-40R4-0M30-E209-185G-R38E"})");
@@ -336,6 +353,71 @@ private slots:
         QCOMPARE(window->property("selectedItemKey").toString(), selected);
         QCOMPARE(window->property("selectedIndex").toInt(), 1);
         QCOMPARE(input->property("text").toString(), "An unsent draft"); QVERIFY(input->hasActiveFocus());
+    }
+    void trayReflectsStatusAndRestoresTheWindow() {
+        page(0);
+        TrayController tray(*client, *window);
+        auto *menu = tray.contextMenu();
+        QVERIFY(menu);
+        const auto action = [menu](const QString &name) { return menu->findChild<QAction *>(name); };
+        QVERIFY(!tray.icon().isNull());
+        QVERIFY(tray.toolTip().contains("83%"));
+        QVERIFY(action("share") && action("transfers") && action("settings") && action("send"));
+        QVERIFY(action("sync") && action("ring") && action("ring")->isEnabled());
+        const auto normalIcon = tray.icon().cacheKey();
+        window->setProperty("trayAvailable", true);
+        window->close();
+        QTRY_VERIFY(!window->isVisible());
+        action("share")->trigger();
+        QTRY_VERIFY(window->isVisible() && item("shareDraft") && item("shareDraft")->isVisible());
+        item("shareDraft")->setProperty("text", "Keep this draft");
+        action("settings")->trigger();
+        QCOMPARE(window->property("page").toInt(), 7);
+        action("share")->trigger();
+        QTRY_VERIFY(item("shareDraft") && item("shareDraft")->isVisible());
+        QCOMPARE(item("shareDraft")->property("text").toString(), "Keep this draft");
+        item("shareDraft")->setProperty("text", "");
+        service.transfers = {QVariantMap{{"id","incoming"}, {"fileName","Private name"},
+            {"state","awaiting_approval"}, {"size",100}}};
+        client->refresh();
+        QTRY_VERIFY(action("transfers")->text().contains("(1)"));
+        QVERIFY(!tray.toolTip().contains("Private name"));
+        QVERIFY(tray.icon().cacheKey() != normalIcon);
+        action("transfers")->trigger();
+        QCOMPARE(window->property("page").toInt(), 2);
+        QTRY_COMPARE(item("transferHistory")->property("currentIndex").toInt(), 0);
+        service.transfers.clear();
+        service.online = false;
+        client->refresh();
+        QTRY_VERIFY(tray.toolTip().contains("Offline"));
+        QVERIFY(!action("ring")->isEnabled());
+        QVERIFY(!action("sync")->isEnabled());
+        QVERIFY(action("send")->isEnabled());
+        QVERIFY(!tray.toolTip().contains("83%"));
+        service.online = true;
+        service.anotherPhone = true;
+        client->refresh();
+        QTRY_COMPARE(menu->findChildren<QAction *>("ring").size(), 2);
+        auto *other = menu->findChildren<QAction *>("ring").last();
+        QVERIFY(other->text().contains("Work && travel"));
+        other->trigger();
+        QTRY_COMPARE(service.ringTarget, "other");
+        QTRY_COMPARE(service.ringValue, "on");
+        service.state["ringing"] = true;
+        client->refresh();
+        QTRY_VERIFY(other->text().startsWith("Stop ringing"));
+        other->trigger();
+        QTRY_COMPARE(service.ringValue, "off");
+        service.state.remove("ringing");
+        action("sync")->trigger();
+        QTRY_COMPARE(service.syncTarget, "phone");
+        action("send")->trigger();
+        QCOMPARE(window->property("page").toInt(), 2);
+        service.anotherPhone = false;
+        client->refresh();
+        QTRY_COMPARE(menu->findChildren<QAction *>("ring").size(), 1);
+        window->setProperty("trayAvailable", false);
+        page(0);
     }
     void lightThemeAndWindowControls() {
         page(6,640,520); theme->setProperty("dark", false); theme->setProperty("effectsEnabled", false); QTest::qWait(100); shot("compact-light");
