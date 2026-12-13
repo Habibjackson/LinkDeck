@@ -1,4 +1,5 @@
 #include "DeviceRepository.h"
+#include "DeviceSchema.h"
 
 #include <QCryptographicHash>
 #include <QFile>
@@ -27,6 +28,7 @@ private slots:
     void selectedMediaImportRequestsStayDeviceScoped();
     void mediaSnapshotKeepsCurrentAssetsAndPrunesMissingOnCompletion();
     void migratesLegacyMediaCatalogForSnapshots();
+    void schemaMigrationsAreVersionedAndRepeatable();
     void contactsAndRecentCallsAreScopedAndReplaceable();
     void dialerFindsFormattedNumbersBeyondTheFirstPage();
     void outgoingFilesAreDeviceScoped();
@@ -381,6 +383,66 @@ void RepositoryTest::migratesLegacyMediaCatalogForSnapshots()
     QVERIFY(repository.finishSelectedMediaSnapshot(QStringLiteral("a"),
         QStringLiteral("snapshot")));
     QCOMPARE(repository.selectedMediaCount(QStringLiteral("a")), 1);
+}
+
+void RepositoryTest::schemaMigrationsAreVersionedAndRepeatable()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString path = directory.filePath(QStringLiteral("legacy.sqlite"));
+    const QString connection = QStringLiteral("schema-version-test");
+    const auto columns = [&connection](const QString &table) {
+        QStringList names;
+        QSqlQuery query(QSqlDatabase::database(connection));
+        if (query.exec(QStringLiteral("PRAGMA table_info(%1)").arg(table))) {
+            while (query.next())
+                names.append(query.value(1).toString());
+        }
+        return names;
+    };
+    {
+        // A database from before numbered migrations: version 1, old columns.
+        QSqlDatabase database = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connection);
+        database.setDatabaseName(path);
+        QVERIFY(database.open());
+        QSqlQuery query(database);
+        QVERIFY(query.exec(QStringLiteral("CREATE TABLE schema_version (version INTEGER NOT NULL)")));
+        QVERIFY(query.exec(QStringLiteral("INSERT INTO schema_version(version) VALUES (1)")));
+        QVERIFY(query.exec(QStringLiteral("CREATE TABLE notifications (device_id TEXT, source_key TEXT, "
+            "app TEXT, title TEXT, body TEXT, posted_at TEXT, removed_at TEXT, PRIMARY KEY(device_id, source_key))")));
+        QVERIFY(query.exec(QStringLiteral("CREATE TABLE phone_contacts (device_id TEXT NOT NULL, "
+            "contact_id TEXT NOT NULL, name TEXT NOT NULL, numbers_json TEXT NOT NULL, "
+            "sync_id TEXT NOT NULL, PRIMARY KEY(device_id, contact_id))")));
+        database.close();
+    }
+    // Opening twice proves that a completed upgrade is not applied again.
+    for (int pass = 0; pass < 2; ++pass) {
+        DeviceRepository repository(path);
+        QVERIFY2(repository.isOpen(), qPrintable(repository.error()));
+    }
+    {
+        QSqlDatabase database = QSqlDatabase::database(connection);
+        QVERIFY(database.open());
+        QSqlQuery query(database);
+        QVERIFY(query.exec(QStringLiteral("SELECT COUNT(*), MAX(version) FROM schema_version")));
+        QVERIFY(query.next());
+        QCOMPARE(query.value(0).toInt(), 1);
+        QCOMPARE(query.value(1).toInt(), DeviceSchema::currentVersion());
+        query.finish();
+        for (const QString &name : {QStringLiteral("actions_json"), QStringLiteral("package_name"),
+                QStringLiteral("app_icon_png"), QStringLiteral("dismissed_at")})
+            QVERIFY2(columns(QStringLiteral("notifications")).contains(name), qPrintable(name));
+        QVERIFY(columns(QStringLiteral("phone_contacts")).contains(QStringLiteral("photo_png")));
+        QVERIFY(columns(QStringLiteral("recent_phone_calls")).contains(QStringLiteral("at_ms")));
+        // A database from a newer release must be refused, not modified.
+        QVERIFY(query.exec(QStringLiteral("UPDATE schema_version SET version = %1")
+            .arg(DeviceSchema::currentVersion() + 1)));
+        database.close();
+    }
+    QSqlDatabase::removeDatabase(connection);
+    DeviceRepository newer(path);
+    QVERIFY(!newer.isOpen());
+    QVERIFY2(newer.error().contains(QStringLiteral("newer")), qPrintable(newer.error()));
 }
 
 void RepositoryTest::dialerFindsFormattedNumbersBeyondTheFirstPage()

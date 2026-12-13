@@ -1,5 +1,6 @@
 #include "DeviceRepository.h"
 #include "ContactMatching.h"
+#include "DeviceSchema.h"
 
 #include <QDir>
 #include <QFile>
@@ -69,147 +70,11 @@ bool DeviceRepository::execute(const QString &sql)
 
 bool DeviceRepository::initialize()
 {
-    if (!execute(QStringLiteral("PRAGMA foreign_keys = ON")))
-        return false;
-    if (!execute(QStringLiteral("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)")))
-        return false;
-    if (!execute(QStringLiteral("INSERT INTO schema_version(version) SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM schema_version)")))
-        return false;
-    if (!execute(QStringLiteral("CREATE TABLE IF NOT EXISTS devices ("
-        "id TEXT PRIMARY KEY, name TEXT NOT NULL, platform TEXT NOT NULL, "
-        "public_key_fingerprint TEXT NOT NULL UNIQUE, last_seen TEXT, revoked_at TEXT)")))
-        return false;
-    if (!execute(QStringLiteral("CREATE TABLE IF NOT EXISTS phone_status ("
-        "device_id TEXT PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE, "
-        "status_json TEXT NOT NULL)")))
-        return false;
-    if (!execute(QStringLiteral("CREATE TABLE IF NOT EXISTS device_capabilities ("
-        "device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE, "
-        "capability TEXT NOT NULL, PRIMARY KEY(device_id, capability))")))
-        return false;
-    if (!execute(QStringLiteral("CREATE TABLE IF NOT EXISTS event_cursors ("
-        "device_id TEXT PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE, "
-        "cursor INTEGER NOT NULL DEFAULT 0)")))
-        return false;
-    if (!execute(QStringLiteral("CREATE TABLE IF NOT EXISTS request_receipts ("
-        "device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE, "
-        "request_id TEXT NOT NULL, completed_at TEXT NOT NULL, "
-        "PRIMARY KEY(device_id, request_id))")))
-        return false;
-    if (!execute(QStringLiteral("CREATE TABLE IF NOT EXISTS notifications ("
-        "device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE, "
-        "source_key TEXT NOT NULL, package_name TEXT NOT NULL DEFAULT '', "
-        "app TEXT NOT NULL, title TEXT, body TEXT, "
-        "posted_at TEXT NOT NULL, removed_at TEXT, "
-        "PRIMARY KEY(device_id, source_key))")))
-        return false;
-    // Early databases predate the package-name column. The listener uses this
-    // immutable app identifier; labels alone cannot identify filter choices.
-    QSqlQuery notificationColumns(m_database);
-    if (!notificationColumns.exec(QStringLiteral("PRAGMA table_info(notifications)")))
-        return false;
-    bool hasPackageName = false;
-    bool hasAppIcon = false;
-    bool hasDismissedAt = false;
-    bool hasActions = false;
-    while (notificationColumns.next()) {
-        if (notificationColumns.value(1).toString() == QLatin1String("actions_json")) hasActions = true;
-        if (notificationColumns.value(1).toString() == QLatin1String("package_name"))
-            hasPackageName = true;
-        if (notificationColumns.value(1).toString() == QLatin1String("app_icon_png"))
-            hasAppIcon = true;
-        if (notificationColumns.value(1).toString() == QLatin1String("dismissed_at"))
-            hasDismissedAt = true;
-    }
-    if (!hasActions && !execute(QStringLiteral("ALTER TABLE notifications ADD COLUMN actions_json TEXT NOT NULL DEFAULT '[]'"))) return false;
-    if (!hasPackageName && !execute(QStringLiteral("ALTER TABLE notifications "
-        "ADD COLUMN package_name TEXT NOT NULL DEFAULT ''")))
-        return false;
-    if (!hasAppIcon && !execute(QStringLiteral("ALTER TABLE notifications "
-        "ADD COLUMN app_icon_png BLOB")))
-        return false;
-    if (!hasDismissedAt && !execute(QStringLiteral("ALTER TABLE notifications "
-        "ADD COLUMN dismissed_at TEXT")))
-        return false;
-    if (!execute(QStringLiteral("CREATE TABLE IF NOT EXISTS media_assets ("
-        "device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE, "
-        "asset_id TEXT NOT NULL, mime TEXT, size INTEGER, modified_at TEXT, "
-        "PRIMARY KEY(device_id, asset_id))")))
-        return false;
-    if (!execute(QStringLiteral("CREATE TABLE IF NOT EXISTS selected_media ("
-        "device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE, "
-        "asset_id TEXT NOT NULL, file_name TEXT NOT NULL, mime TEXT NOT NULL, "
-        "size INTEGER NOT NULL, capture_date TEXT, thumbnail_jpeg BLOB NOT NULL, "
-        "updated_at TEXT NOT NULL, sync_id TEXT NOT NULL DEFAULT '', "
-        "PRIMARY KEY(device_id, asset_id))")))
-        return false;
-    QSqlQuery mediaColumns(m_database);
-    if (!mediaColumns.exec(QStringLiteral("PRAGMA table_info(selected_media)")))
-        return false;
-    bool hasMediaSyncId = false;
-    while (mediaColumns.next()) {
-        if (mediaColumns.value(1).toString() == QLatin1String("sync_id"))
-            hasMediaSyncId = true;
-    }
-    if (!hasMediaSyncId && !execute(QStringLiteral("ALTER TABLE selected_media "
-        "ADD COLUMN sync_id TEXT NOT NULL DEFAULT ''")))
-        return false;
-    if (!execute(QStringLiteral("CREATE TABLE IF NOT EXISTS selected_media_import_requests ("
-        "id TEXT PRIMARY KEY, device_id TEXT NOT NULL, asset_id TEXT NOT NULL, "
-        "state TEXT NOT NULL, error_code TEXT, created_at TEXT NOT NULL, "
-        "FOREIGN KEY(device_id, asset_id) REFERENCES selected_media(device_id, asset_id) "
-        "ON DELETE CASCADE)")))
-        return false;
-    if (!execute(QStringLiteral("CREATE TABLE IF NOT EXISTS imports ("
-        "device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE, "
-        "asset_id TEXT NOT NULL, sha256 TEXT NOT NULL, path TEXT NOT NULL, "
-        "imported_at TEXT NOT NULL, PRIMARY KEY(device_id, asset_id, sha256))")))
-        return false;
-    if (!execute(QStringLiteral("CREATE INDEX IF NOT EXISTS imports_sha256_idx "
-        "ON imports(sha256)")))
-        return false;
-    if (!execute(QStringLiteral("CREATE TABLE IF NOT EXISTS transfers ("
-        "id TEXT PRIMARY KEY, device_id TEXT NOT NULL REFERENCES devices(id), "
-        "direction TEXT NOT NULL, source_name TEXT NOT NULL, destination TEXT, "
-        "size INTEGER, sha256 TEXT, confirmed_bytes INTEGER NOT NULL DEFAULT 0, "
-        "state TEXT NOT NULL, error_code TEXT, started_at TEXT, ended_at TEXT)")))
-        return false;
-    if (!execute(QStringLiteral("CREATE TABLE IF NOT EXISTS shared_items ("
-        "id TEXT NOT NULL, device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE, "
-        "kind TEXT NOT NULL, body TEXT NOT NULL, received_at TEXT NOT NULL, "
-        "PRIMARY KEY(device_id, id))")))
-        return false;
-    if (!execute(QStringLiteral("CREATE TABLE IF NOT EXISTS outgoing_shares ("
-        "id TEXT PRIMARY KEY, device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE, "
-        "kind TEXT NOT NULL, body TEXT NOT NULL, created_at TEXT NOT NULL)")))
-        return false;
-    if (!execute(QStringLiteral("CREATE TABLE IF NOT EXISTS outgoing_files ("
-        "id TEXT PRIMARY KEY, device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE, "
-        "path TEXT NOT NULL, file_name TEXT NOT NULL, size INTEGER NOT NULL, "
-        "sha256 TEXT NOT NULL, "
-        "modified_ms INTEGER NOT NULL, created_at TEXT NOT NULL)")))
-        return false;
-    if (!execute(QStringLiteral("CREATE TABLE IF NOT EXISTS phone_contacts ("
-        "device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE, "
-        "contact_id TEXT NOT NULL, name TEXT NOT NULL, numbers_json TEXT NOT NULL, "
-        "sync_id TEXT NOT NULL, PRIMARY KEY(device_id, contact_id))")))
-        return false;
-    QSqlQuery contactColumns(m_database);
-    if (!contactColumns.exec(QStringLiteral("PRAGMA table_info(phone_contacts)"))) return false;
-    bool hasContactPhoto = false;
-    while (contactColumns.next()) hasContactPhoto |= contactColumns.value(1).toString() == QLatin1String("photo_png");
-    if (!hasContactPhoto && !execute(QStringLiteral("ALTER TABLE phone_contacts ADD COLUMN photo_png BLOB"))) return false;
-    if (!execute(QStringLiteral("CREATE INDEX IF NOT EXISTS phone_contacts_name_idx "
-        "ON phone_contacts(name)")))
-        return false;
-    if (!execute(QStringLiteral("CREATE TABLE IF NOT EXISTS recent_phone_calls ("
-        "device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE, "
-        "call_id TEXT NOT NULL, name TEXT NOT NULL, number TEXT NOT NULL, "
-        "type TEXT NOT NULL, at_ms INTEGER NOT NULL, "
-        "PRIMARY KEY(device_id, call_id))")))
-        return false;
-    return execute(QStringLiteral("CREATE TABLE IF NOT EXISTS settings ("
-        "key TEXT PRIMARY KEY, value TEXT NOT NULL)"));
+    DeviceSchema schema(m_database);
+    if (schema.apply())
+        return true;
+    m_error = schema.error();
+    return false;
 }
 
 QList<Device> DeviceRepository::devices() const
