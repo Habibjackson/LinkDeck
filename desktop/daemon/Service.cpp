@@ -433,12 +433,13 @@ QVariantList Service::Photos() const
     QMimeDatabase mimeDatabase;
     for (const ImportedMedia &media : m_repository->imports()) {
         const QFileInfo file(media.path);
-        if (!file.isFile())
+        if (!file.isFile() || file.isSymLink())
             continue;
         const QString mime = mimeDatabase.mimeTypeForFile(file,
             QMimeDatabase::MatchContent).name();
         result.append(QVariantMap{
             {QStringLiteral("id"), media.assetId},
+            {QStringLiteral("deviceId"), media.deviceId},
             {QStringLiteral("deviceName"), names.value(media.deviceId)},
             {QStringLiteral("fileName"), file.fileName()},
             {QStringLiteral("path"), media.path},

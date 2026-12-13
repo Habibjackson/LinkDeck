@@ -1,565 +1,521 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
+import QtQuick.Controls.Basic as C
+import QtQuick.Templates as T
 
-Item {
+FocusScope {
     id: gallery
-    property bool detailMode: false
+    objectName: "photoGallery"
     property bool loading: false
-    property bool importsOpen: false
-    property var selectedAsset: null
-    property string previewUrl: ""
-    property string previewName: ""
-    property string previewDeviceId: ""
-    property string previewAssetId: ""
-    property string previewState: ""
-    property string previewError: ""
-    onPreviewNameChanged: {
-        if (previewName !== "") {
-            if (Theme.reducedMotion) {
-                previewEntrance.stop()
-                previewPanel.opacity = 1
-                previewPanel.scale = 1
-            } else {
-                previewEntrance.restart()
-            }
+    readonly property var media: Service.selectedMedia
+    readonly property int columns: Theme.photoGrid ? Math.max(2, Math.floor(list.width / 166)) : 1
+    property string cursor: ""
+    readonly property int position: media.findIndex(item => key(item) === cursor)
+    readonly property var current: media[position] || ({})
+    property bool selecting: false
+    property var chosen: []
+    property var pending: []
+    property var rejected: []
+    property int requested: 0
+    property string feedback: ""
+    readonly property bool busy: pending.length > 0
+    readonly property var selection: media.filter(item => chosen.includes(key(item)) && eligible(item))
+    readonly property var rows: {
+        const result = [];
+        for (let i = 0; i < media.length;) {
+            const first = media[i];
+            let count = 1;
+            while (count < columns && i + count < media.length && media[i + count].captureDate === first.captureDate)
+                ++count;
+            result.push({id: result.length, start: i, count, heading: i === 0 || first.captureDate !== media[i - 1].captureDate});
+            i += count;
+        }
+        return result;
+    }
+    function key(item: var): string {
+        return JSON.stringify([item.deviceId, item.id]);
+    }
+    function eligible(item: var): bool {
+        return !["queued", "processing", "completed"].includes(item.importState);
+    }
+    function dateLabel(value: string): string {
+        const day = new Date(value + "T12:00:00");
+        return isNaN(day.getTime()) ? qsTr("Date unknown") : day.toLocaleDateString(Qt.locale(), "dddd, d MMMM yyyy");
+    }
+    function scrollToTop(): void {
+        list.forceLayout();
+        list.positionViewAtBeginning();
+    }
+    readonly property int cursorRow: rows.findIndex(entry => position >= entry.start && position < entry.start + entry.count)
+    function reveal(): void {
+        list.forceLayout();
+        const row = cursorRow;
+        if (row >= 0)
+            list.positionViewAtIndex(row, ListView.Contain);
+    }
+    function move(step: int): void {
+        if (!media.length)
+            return;
+        const index = position < 0 ? 0 : Math.max(0, Math.min(position + step, media.length - 1));
+        cursor = key(media[index]);
+        reveal();
+    }
+    function moveRow(direction: int): void {
+        const row = cursorRow;
+        if (row < 0) {
+            move(0);
+            return;
+        }
+        const next = rows[row + direction];
+        if (next) {
+            const column = Math.min(position - rows[row].start, next.count - 1);
+            move(next.start + column - position);
         }
     }
-    ParallelAnimation {
-        id: previewEntrance
-        NumberAnimation { target: previewPanel; property: "opacity"; from: 0; to: 1; duration: Theme.motionNormal }
-        NumberAnimation {
-            target: previewPanel
-            property: "scale"
-            from: 0.97
-            to: 1
-            duration: Theme.motionSlow
-            easing.type: Easing.OutCubic
+    function toggle(item: var): void {
+        if (busy || !eligible(item))
+            return;
+        selecting = true;
+        feedback = "";
+        const id = key(item);
+        if (!chosen.includes(id) && selection.filter(other => other.deviceId === item.deviceId).length >= 20) {
+            feedback = qsTr("Select up to 20 originals per phone in one batch.");
+            return;
         }
+        chosen = chosen.includes(id) ? chosen.filter(value => value !== id) : chosen.concat(id);
     }
-
-    function syncSelectedPreview() {
-        if (gallery.previewAssetId === "")
-            return
-        if (Service.photoPreviewStatus !== "") {
-            gallery.previewState = "failed"
-            gallery.previewError = Service.photoPreviewStatus
-            return
-        }
-        for (const item of Service.selectedMedia) {
-            if (String(item.deviceId) !== gallery.previewDeviceId
-                || String(item.id) !== gallery.previewAssetId)
-                continue
-            gallery.previewState = String(item.previewState || "queued")
-            gallery.previewError = String(item.previewError || "")
-            gallery.previewUrl = String(item.previewUrl || "")
-            return
-        }
-        gallery.previewUrl = ""
-        gallery.previewState = "failed"
-        gallery.previewError = qsTr("Selection is no longer available")
+    function preview(item: var): void {
+        cursor = key(item);
+        viewer.showFullScreen();
+        viewer.requestActivate();
+        previewControls.forceActiveFocus();
     }
-
+    function download(entries: var): void {
+        if (!Service.available || busy || !entries.length)
+            return;
+        requested = entries.length;
+        rejected = [];
+        feedback = "";
+        pending = entries.map(item => key(item));
+        for (const entry of entries)
+            Service.queueSelectedMediaImport(String(entry.deviceId), String(entry.id));
+    }
     Connections {
         target: Service
-        function onSelectedMediaChanged() { gallery.syncSelectedPreview() }
+        function onPhotoImportRequested(deviceId: string, assetId: string, accepted: bool): void {
+            const id = gallery.key({deviceId, id: assetId});
+            if (!gallery.pending.includes(id))
+                return;
+            if (!accepted)
+                gallery.rejected = gallery.rejected.concat(id);
+            gallery.pending = gallery.pending.filter(value => value !== id);
+            if (gallery.busy)
+                return;
+            gallery.chosen = gallery.rejected;
+            gallery.selecting = gallery.rejected.length > 0;
+            gallery.feedback = gallery.selecting
+                ? qsTr("%1 of %2 queued. Check phone access or wait for queue space, then retry.").arg(gallery.requested - gallery.rejected.length).arg(gallery.requested)
+                : qsTr("Queued for download · %1").arg(gallery.requested);
+        }
+    }
+    onMediaChanged: {
+        if (!busy)
+            chosen = selection.map(item => key(item));
+        if (viewer.visible && position < 0)
+            viewer.close();
+    }
+    onVisibleChanged: {
+        if (!visible)
+            viewer.close();
+    }
+    onColumnsChanged: Qt.callLater(restorePosition)
+    function restorePosition(): void {
+        list.forceLayout();
+        const row = cursorRow;
+        if (row < 0 || (row === 1 && !Theme.photoGrid && !rows[row].heading))
+            scrollToTop();
+        else
+            list.positionViewAtIndex(row, ListView.Beginning);
+    }
+    SnapshotListModel {
+        id: strips
+        items: gallery.rows
+    }
+    Timer {
+        interval: 6000
+        running: gallery.feedback !== "" && !gallery.selecting
+        onTriggered: gallery.feedback = ""
+    }
+    component Label: Text {
+        font.family: Theme.fontFamily
+        font.pixelSize: 14
+        textFormat: Text.PlainText
+        color: Theme.text
+        elide: Text.ElideRight
     }
 
     ColumnLayout {
         anchors.fill: parent
-        spacing: Theme.space2
-
+        anchors.margins: 16
+        spacing: 10
         RowLayout {
-            visible: !gallery.detailMode
-            Layout.fillWidth: true
-            Text {
+            spacing: 4
+            Label {
                 Layout.fillWidth: true
-                text: qsTr("Photos on your phone")
-                color: Theme.text
-                font.family: Theme.fontFamily
-                font.pointSize: 17
+                text: gallery.selecting ? qsTr("%1 selected").arg(gallery.selection.length) : qsTr("Photos")
+                font.pixelSize: gallery.selecting ? 19 : 26
                 font.weight: Font.DemiBold
             }
             NavButton {
-                label: qsTr("Refresh")
-                symbol: "↻"
-                onClicked: Service.refreshSelectedMedia()
+                objectName: "photoDownload"
+                visible: gallery.selecting
+                current: true
+                label: qsTr("Download")
+                symbol: "download"
+                enabled: !gallery.busy && gallery.selection.length > 0 && Service.available
+                onClicked: gallery.download(gallery.selection)
             }
             NavButton {
-                label: qsTr("Clear desktop catalog")
-                symbol: "×"
-                onClicked: Service.clearSelectedMedia()
-            }
-        }
-        Text {
-            Layout.fillWidth: true
-            visible: !gallery.detailMode
-            text: qsTr("Allow all or selected photos in the Android app. This page shows the photos Android lets LinkDeck read. Originals stay on your phone until you import them.")
-            color: Theme.secondaryText
-            wrapMode: Text.WordWrap
-            textFormat: Text.PlainText
-        }
-        Text {
-            Layout.fillWidth: true
-            visible: Service.photoImportStatus !== ""
-            text: Service.photoImportStatus
-            color: Theme.secondaryText
-            wrapMode: Text.WordWrap
-        }
-        Text {
-            visible: Service.selectedMedia.length === 0
-            Layout.fillWidth: true
-            text: gallery.loading ? qsTr("Loading phone photos…")
-                : qsTr("No phone photos are available yet. Allow photo access in the Android app.")
-            color: Theme.mutedText
-        }
-        Item {
-            visible: gallery.detailMode && !gallery.importsOpen
-                && gallery.selectedAsset !== null
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-
-            ColumnLayout {
-                anchors.fill: parent
-                spacing: Theme.space2
-                RowLayout {
-                    Layout.fillWidth: true
-                    Layout.topMargin: 0
-                    spacing: Theme.space2
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: 4
-                        Text {
-                            Layout.fillWidth: true
-                            text: gallery.selectedAsset
-                                ? String(gallery.selectedAsset.fileName || "") : ""
-                            textFormat: Text.PlainText
-                            color: Theme.text
-                            font.family: Theme.fontFamily
-                            font.pointSize: 22
-                            font.weight: Font.DemiBold
-                            elide: Text.ElideRight
-                        }
-                        Text {
-                            text: gallery.selectedAsset
-                                ? qsTr("%1 · %2").arg(String(gallery.selectedAsset.captureDate || ""))
-                                    .arg(Theme.fileSize(gallery.selectedAsset.size)) : ""
-                            textFormat: Text.PlainText
-                            color: Theme.secondaryText
-                            font.pointSize: 10
-                        }
-                    }
-                    NavButton {
-                        compact: gallery.width < 480
-                        label: qsTr("Imported media")
-                        symbol: "▧"
-                        onClicked: gallery.importsOpen = true
-                    }
-                }
-                Rectangle {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 1
-                    color: Theme.divider
-                    Accessible.ignored: true
-                }
-                Rectangle {
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    radius: 7
-                    color: "transparent"
-                    Accessible.ignored: true
-                    Image {
-                        id: detailThumbnail
-                        anchors.fill: parent
-                        anchors.margins: Theme.space3
-                        source: gallery.selectedAsset
-                            ? String(gallery.selectedAsset.thumbnailUrl || "") : ""
-                        sourceSize.width: 640
-                        sourceSize.height: 640
-                        asynchronous: true
-                        fillMode: Image.PreserveAspectFit
-                        opacity: status === Image.Ready ? 1 : 0
-                        Behavior on opacity { NumberAnimation { duration: Theme.motionNormal } }
-                    }
-                    Column {
-                        visible: detailThumbnail.status === Image.Error
-                            || detailThumbnail.source.toString() === ""
-                        anchors.centerIn: parent
-                        spacing: Theme.space2
-                        LineIcon {
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            width: 40
-                            height: 40
-                            name: "photos"
-                            color: Theme.mutedText
-                        }
-                        Text {
-                            text: qsTr("Preview unavailable")
-                            color: Theme.secondaryText
-                            font.pointSize: 10
-                        }
-                    }
-                }
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: Theme.space1
-                    Text {
-                        Layout.fillWidth: true
-                        text: qsTr("Original on your phone")
-                        wrapMode: Text.WordWrap
-                        color: Theme.secondaryText
-                        font.pointSize: 10
-                    }
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: Theme.space1
-                        Item { Layout.fillWidth: true }
-                        NavButton {
-                            visible: !!gallery.selectedAsset
-                                && !gallery.selectedAsset.isVideo
-                            label: qsTr("Preview original")
-                            symbol: "↗"
-                            onClicked: {
-                                gallery.previewUrl = ""
-                                gallery.previewName = String(gallery.selectedAsset.fileName)
-                                gallery.previewDeviceId = String(gallery.selectedAsset.deviceId)
-                                gallery.previewAssetId = String(gallery.selectedAsset.id)
-                                gallery.previewState = "queued"
-                                gallery.previewError = ""
-                                Service.queueSelectedMediaPreview(
-                                    gallery.previewDeviceId, gallery.previewAssetId)
-                            }
-                        }
-                        NavButton {
-                            visible: !!gallery.selectedAsset
-                                && gallery.selectedAsset.importState !== "queued"
-                                && gallery.selectedAsset.importState !== "processing"
-                                && gallery.selectedAsset.importState !== "completed"
-                            label: qsTr("Import original")
-                            symbol: "↓"
-                            current: true
-                            onClicked: Service.queueSelectedMediaImport(
-                                String(gallery.selectedAsset.deviceId),
-                                String(gallery.selectedAsset.id))
-                        }
-                        Text {
-                            visible: !!gallery.selectedAsset
-                                && (gallery.selectedAsset.importState === "queued"
-                                    || gallery.selectedAsset.importState === "processing"
-                                    || gallery.selectedAsset.importState === "completed")
-                            text: gallery.selectedAsset
-                                && gallery.selectedAsset.importState === "completed"
-                                ? qsTr("Imported") : qsTr("Import in progress")
-                            color: Theme.accent
-                        }
-                    }
+                objectName: "photoSelect"
+                label: gallery.selecting ? qsTr("Cancel") : qsTr("Select")
+                symbol: gallery.selecting ? "close" : "check"
+                enabled: !gallery.busy && (gallery.selecting || gallery.media.length > 0)
+                onClicked: {
+                    gallery.chosen = [];
+                    gallery.feedback = "";
+                    gallery.selecting = !gallery.selecting;
+                    list.forceActiveFocus();
                 }
             }
+            IconButton {
+                visible: !gallery.selecting
+                label: qsTr("Sync photos")
+                iconName: "refresh"
+                enabled: Service.available && Service.deviceInfo.some(phone => phone.online)
+                onClicked: {
+                    const phone = Service.deviceInfo.find(entry => entry.online);
+                    if (phone)
+                        Service.syncPhone(String(phone.id));
+                    Service.refreshSelectedMedia();
+                }
+            }
+            IconButton {
+                objectName: "photoListMode"
+                label: qsTr("List view")
+                iconName: "list"
+                selected: !Theme.photoGrid
+                onClicked: Theme.photoGrid = false
+            }
+            IconButton {
+                objectName: "photoGridMode"
+                label: qsTr("Grid view")
+                iconName: "grid"
+                selected: Theme.photoGrid
+                onClicked: Theme.photoGrid = true
+            }
+        }
+        Label {
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            color: gallery.rejected.length && gallery.feedback ? Theme.warning : Theme.secondaryText
+            text: gallery.busy ? qsTr("Requesting originals…") : gallery.feedback
+                || (gallery.selecting ? qsTr("Originals will be saved in Pictures/LinkDeck by capture date.")
+                : qsTr("On your phone · %1 loaded").arg(gallery.media.length))
         }
         ListView {
+            id: list
+            objectName: "photoGrid"
             Layout.fillWidth: true
-            Layout.preferredHeight: Math.min(228, contentHeight)
-            visible: !gallery.detailMode && Service.selectedMedia.length > 0
-            model: Service.selectedMedia
-            spacing: Theme.space1
+            Layout.fillHeight: true
+            activeFocusOnTab: true
+            keyNavigationEnabled: false
             clip: true
+            spacing: 8
             reuseItems: true
-            delegate: Rectangle {
-                id: selectedDelegate
+            C.ScrollBar.vertical: C.ScrollBar {}
+            model: gallery.visible ? strips : null
+            Keys.onLeftPressed: gallery.move(-1)
+            Keys.onRightPressed: gallery.move(1)
+            Keys.onUpPressed: gallery.moveRow(-1)
+            Keys.onDownPressed: gallery.moveRow(1)
+            Keys.onSpacePressed: {
+                if (gallery.position < 0)
+                    gallery.move(0);
+                if (gallery.position >= 0)
+                    gallery.toggle(gallery.current);
+            }
+            Keys.onReturnPressed: if (gallery.position >= 0) gallery.preview(gallery.current)
+            Keys.onEnterPressed: if (gallery.position >= 0) gallery.preview(gallery.current)
+            Keys.onEscapePressed: if (!gallery.busy) {
+                gallery.selecting = false;
+                gallery.chosen = [];
+                gallery.feedback = "";
+            }
+            Label {
+                anchors.centerIn: parent
+                visible: !gallery.media.length
+                width: parent.width - 24
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.Wrap
+                color: Theme.secondaryText
+                text: gallery.loading ? qsTr("Loading phone photos…") : qsTr("Allow photo access in LinkDeck on your phone to see photos here.")
+            }
+            delegate: Column {
+                id: strip
                 required property var modelData
-                width: ListView.view.width
-                height: 72
-                radius: Theme.radius
-                color: Theme.surfaceRaised
-                Accessible.name: qsTr("%1 on %2")
-                    .arg(String(modelData.fileName))
-                    .arg(String(modelData.deviceName))
-
-                RowLayout {
-                    anchors.fill: parent
-                    anchors.margins: Theme.space1
-                    spacing: Theme.space2
-                    Rectangle {
-                        Layout.preferredWidth: 72
-                        Layout.fillHeight: true
-                        radius: 6
-                        color: Theme.surface
-                        clip: true
-                        Image {
-                            anchors.fill: parent
-                            source: String(selectedDelegate.modelData.thumbnailUrl || "")
-                            sourceSize.width: 160
-                            sourceSize.height: 160
-                            asynchronous: true
-                            fillMode: Image.PreserveAspectCrop
+                width: list.width - 10
+                Label {
+                    objectName: "captureDay" + strip.modelData.start
+                    visible: strip.modelData.heading
+                    height: 42
+                    verticalAlignment: Text.AlignVCenter
+                    text: gallery.dateLabel(String(gallery.media[strip.modelData.start]?.captureDate || ""))
+                    font.weight: Font.DemiBold
+                    font.pixelSize: 16
+                }
+                Row {
+                    spacing: 8
+                    Repeater {
+                        model: strip.modelData.count
+                        delegate: T.AbstractButton {
+                            id: tile
+                            required property int index
+                            readonly property int offset: strip.modelData.start + index
+                            readonly property var entry: gallery.media[offset] || ({})
+                            readonly property string identity: gallery.key(entry)
+                            readonly property bool marked: gallery.chosen.includes(identity)
+                            readonly property bool available: gallery.eligible(entry)
+                            objectName: "photoTile" + offset
+                            width: (strip.width + 8) / gallery.columns - 8
+                            height: Theme.photoGrid ? width : 76
+                            padding: 3
+                            hoverEnabled: true
+                            activeFocusOnTab: false
+                            Accessible.name: String(entry.fileName || "")
+                            Accessible.selected: marked
+                            onClicked: {
+                                if (gallery.selecting && !available)
+                                    return;
+                                list.forceActiveFocus();
+                                gallery.cursor = identity;
+                                if (gallery.selecting)
+                                    gallery.toggle(entry);
+                                else
+                                    gallery.preview(entry);
+                            }
+                            background: Rectangle {
+                                radius: Theme.radius
+                                color: tile.marked ? Theme.accentSoft : tile.hovered ? Theme.rowHover : Theme.contentSurface
+                                border.width: tile.marked || (list.activeFocus && tile.identity === gallery.cursor) ? 3 : 0
+                                border.color: Theme.accent
+                            }
+                            contentItem: RowLayout {
+                                spacing: 12
+                                Rectangle {
+                                    Layout.fillHeight: true
+                                    Layout.fillWidth: Theme.photoGrid
+                                    Layout.preferredWidth: 76
+                                    color: Theme.surfaceRaised
+                                    clip: true
+                                    Image {
+                                        id: thumbnail
+                                        anchors.fill: parent
+                                        source: String(tile.entry.thumbnailUrl || "")
+                                        sourceSize: Qt.size(420, 420)
+                                        fillMode: Image.PreserveAspectCrop
+                                        asynchronous: true
+                                    }
+                                    LineIcon {
+                                        anchors.centerIn: parent
+                                        visible: thumbnail.status !== Image.Ready
+                                        name: "photos"
+                                    }
+                                    Rectangle {
+                                        visible: Theme.photoGrid && (tile.hovered || (list.activeFocus && gallery.cursor === tile.identity))
+                                        anchors.bottom: parent.bottom
+                                        width: parent.width
+                                        height: 34
+                                        color: Theme.photoCaption
+                                        Label {
+                                            anchors.fill: parent
+                                            anchors.margins: 8
+                                            color: "white"
+                                            text: String(tile.entry.fileName || "")
+                                            font.pixelSize: 12
+                                        }
+                                    }
+                                }
+                                ColumnLayout {
+                                    visible: !Theme.photoGrid
+                                    Layout.fillWidth: true
+                                    Layout.rightMargin: 48
+                                    Label {
+                                        Layout.fillWidth: true
+                                        text: String(tile.entry.fileName || "")
+                                        font.weight: Font.DemiBold
+                                    }
+                                    Label {
+                                        Layout.fillWidth: true
+                                        text: [tile.entry.deviceName, Theme.fileSize(tile.entry.size || 0)].filter(Boolean).join(" · ")
+                                        color: Theme.secondaryText
+                                    }
+                                }
+                            }
+                            Rectangle {
+                                visible: gallery.selecting || !tile.available
+                                anchors.right: parent.right
+                                anchors.top: parent.top
+                                anchors.margins: 10
+                                width: 26
+                                height: 26
+                                radius: 13
+                                color: tile.marked ? Theme.accent : Theme.surface
+                                border.color: tile.marked ? Theme.accent : Theme.outline
+                                LineIcon {
+                                    anchors.centerIn: parent
+                                    width: 16
+                                    height: 16
+                                    visible: tile.marked || !tile.available
+                                    name: tile.entry.importState === "completed" || tile.marked ? "check" : "download"
+                                    color: tile.marked ? Theme.accentText : Theme.secondaryText
+                                }
+                            }
                         }
-                        Text {
-                            anchors.centerIn: parent
-                            visible: !selectedDelegate.modelData.thumbnailUrl
-                            text: selectedDelegate.modelData.isVideo ? qsTr("VIDEO")
-                                : qsTr("PHOTO")
-                            color: Theme.accent
-                            font.pointSize: 8
-                        }
-                    }
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        Text {
-                            Layout.fillWidth: true
-                            text: String(selectedDelegate.modelData.fileName)
-                            textFormat: Text.PlainText
-                            color: Theme.text
-                            elide: Text.ElideRight
-                            font.weight: Font.DemiBold
-                        }
-                        Text {
-                            text: qsTr("%1 · %2 bytes · %3")
-                                .arg(String(selectedDelegate.modelData.deviceName))
-                                .arg(String(selectedDelegate.modelData.size))
-                                .arg(String(selectedDelegate.modelData.captureDate))
-                            textFormat: Text.PlainText
-                            color: Theme.secondaryText
-                            font.pointSize: 8
-                        }
-                        Text {
-                            visible: selectedDelegate.modelData.importState === "failed"
-                            text: qsTr("Import failed. Check Transfers, then retry.")
-                            color: Theme.secondaryText
-                            font.pointSize: 8
-                        }
-                    }
-                    NavButton {
-                        visible: !selectedDelegate.modelData.isVideo
-                        label: qsTr("Preview original")
-                        symbol: "↗"
-                        onClicked: {
-                            gallery.previewUrl = ""
-                            gallery.previewName = String(selectedDelegate.modelData.fileName)
-                            gallery.previewDeviceId = String(selectedDelegate.modelData.deviceId)
-                            gallery.previewAssetId = String(selectedDelegate.modelData.id)
-                            gallery.previewState = "queued"
-                            gallery.previewError = ""
-                            Service.queueSelectedMediaPreview(
-                                gallery.previewDeviceId, gallery.previewAssetId)
-                        }
-                    }
-                    NavButton {
-                        visible: selectedDelegate.modelData.importState !== "queued"
-                            && selectedDelegate.modelData.importState !== "processing"
-                            && selectedDelegate.modelData.importState !== "completed"
-                        label: qsTr("Import original")
-                        symbol: "↓"
-                        onClicked: Service.queueSelectedMediaImport(
-                            String(selectedDelegate.modelData.deviceId),
-                            String(selectedDelegate.modelData.id))
-                    }
-                    Text {
-                        visible: selectedDelegate.modelData.importState === "queued"
-                            || selectedDelegate.modelData.importState === "processing"
-                            || selectedDelegate.modelData.importState === "completed"
-                        text: selectedDelegate.modelData.importState === "queued"
-                            ? qsTr("Waiting on phone")
-                            : selectedDelegate.modelData.importState === "processing"
-                                ? qsTr("Importing") : qsTr("Imported")
-                        color: Theme.secondaryText
                     }
                 }
             }
         }
         NavButton {
-            visible: !gallery.detailMode && Service.selectedMediaHasMore
+            visible: Service.selectedMediaHasMore
+            Layout.alignment: Qt.AlignHCenter
+            objectName: "loadMorePhotos"
             label: qsTr("Load more")
-            symbol: "↓"
+            symbol: "download"
             onClicked: Service.loadMoreSelectedMedia()
-        }
-
-        RowLayout {
-            visible: !gallery.detailMode || gallery.importsOpen
-            Layout.fillWidth: true
-            Text {
-                Layout.fillWidth: true
-                text: qsTr("Imported photos and videos")
-                color: Theme.text
-                font.family: Theme.fontFamily
-                font.pointSize: 17
-                font.weight: Font.DemiBold
-            }
-            NavButton {
-                visible: gallery.detailMode
-                label: qsTr("Back to phone")
-                symbol: "←"
-                onClicked: gallery.importsOpen = false
-            }
-        }
-        Text {
-            Layout.fillWidth: true
-            visible: !gallery.detailMode || gallery.importsOpen
-            text: qsTr("Request an original above or share it from Android. Imports are saved under Pictures/LinkDeck by capture date when available.")
-            color: Theme.secondaryText
-            wrapMode: Text.WordWrap
-            textFormat: Text.PlainText
-        }
-        Text {
-            visible: (!gallery.detailMode || gallery.importsOpen)
-                && Service.photos.length === 0
-            Layout.fillWidth: true
-            text: qsTr("No media imported yet. Request an original above, or share a photo from Android to your PC.")
-            color: Theme.mutedText
-            wrapMode: Text.WordWrap
-        }
-        ListView {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            visible: (!gallery.detailMode || gallery.importsOpen)
-                && Service.photos.length > 0
-            model: Service.photos
-            spacing: Theme.space1
-            clip: true
-            reuseItems: true
-            delegate: Rectangle {
-                id: mediaDelegate
-                required property var modelData
-                width: ListView.view.width
-                height: 104
-                radius: Theme.radius
-                color: Theme.surfaceRaised
-                Accessible.name: String(modelData.fileName) + ", "
-                    + String(modelData.deviceName)
-
-                RowLayout {
-                    anchors.fill: parent
-                    anchors.margins: Theme.space1
-                    spacing: Theme.space2
-                    Rectangle {
-                        Layout.preferredWidth: 118
-                        Layout.preferredHeight: 86
-                        radius: 8
-                        color: Theme.surface
-                        clip: true
-                        Image {
-                            anchors.fill: parent
-                            visible: Boolean(mediaDelegate.modelData.isImage)
-                            source: visible ? String(mediaDelegate.modelData.previewUrl) : ""
-                            sourceSize.width: 160
-                            sourceSize.height: 120
-                            asynchronous: true
-                            fillMode: Image.PreserveAspectCrop
-                        }
-                        Text {
-                            anchors.centerIn: parent
-                            visible: !mediaDelegate.modelData.isImage
-                            text: mediaDelegate.modelData.isVideo ? qsTr("VIDEO")
-                                : qsTr("FILE")
-                            color: Theme.accent
-                            font.pointSize: 9
-                        }
-                    }
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        Text {
-                            Layout.fillWidth: true
-                            text: String(mediaDelegate.modelData.fileName)
-                            textFormat: Text.PlainText
-                            color: Theme.text
-                            elide: Text.ElideRight
-                            font.pointSize: 11
-                            font.weight: Font.DemiBold
-                        }
-                        Text {
-                            text: String(mediaDelegate.modelData.deviceName)
-                            textFormat: Text.PlainText
-                            color: Theme.secondaryText
-                            font.pointSize: 9
-                        }
-                        Text {
-                            text: qsTr("Imported %1").arg(
-                                String(mediaDelegate.modelData.importedAt))
-                            color: Theme.mutedText
-                            font.pointSize: 8
-                        }
-                    }
-                    NavButton {
-                        visible: Boolean(mediaDelegate.modelData.isImage)
-                        label: qsTr("Preview")
-                        symbol: "↗"
-                        onClicked: {
-                            gallery.previewDeviceId = ""
-                            gallery.previewAssetId = ""
-                            gallery.previewState = ""
-                            gallery.previewError = ""
-                            gallery.previewUrl = String(mediaDelegate.modelData.previewUrl)
-                            gallery.previewName = String(mediaDelegate.modelData.fileName)
-                        }
-                    }
-                }
-            }
         }
     }
 
-    Rectangle {
-        id: previewPanel
-        anchors.fill: parent
-        visible: gallery.previewName !== ""
-        z: 5
-        color: Theme.contentSurface
-        border.color: Theme.glassBorder
-        radius: Theme.panelRadius
-        Accessible.role: Accessible.Dialog
-        Accessible.name: qsTr("Photo preview")
-
+    Window {
+        id: viewer
+        objectName: "photoViewer"
+        title: qsTr("Photo preview")
+        modality: Qt.WindowModal
+        color: Theme.canvas
+        readonly property var original: visible ? Service.photos.find(item => item.isImage && gallery.key(item) === gallery.cursor) : null
+        readonly property string sourceUrl: String(original?.previewUrl || gallery.current.previewUrl || gallery.current.thumbnailUrl || "")
+        readonly property bool waiting: ["queued", "processing"].includes(gallery.current.previewState)
+        property string previewKey: ""
+        onActiveChanged: if (active) previewControls.forceActiveFocus()
+        onVisibleChanged: if (!visible) {
+            previewKey = "";
+            gallery.reveal();
+            list.forceActiveFocus();
+        }
         ColumnLayout {
+            id: previewControls
             anchors.fill: parent
-            anchors.margins: Theme.space2
-            spacing: Theme.space2
+            anchors.margins: 20
+            spacing: 12
+            focus: true
+            Keys.onLeftPressed: gallery.move(-1)
+            Keys.onRightPressed: gallery.move(1)
+            Keys.onEscapePressed: viewer.close()
             RowLayout {
-                Layout.fillWidth: true
-                Text {
+                Label {
                     Layout.fillWidth: true
-                    text: gallery.previewName
-                    textFormat: Text.PlainText
-                    color: Theme.text
-                    elide: Text.ElideRight
-                    font.pointSize: 12
+                    text: String(gallery.current.fileName || "")
+                    font.weight: Font.DemiBold
+                    font.pixelSize: 18
                 }
-                NavButton {
-                    label: qsTr("Close")
-                    symbol: "×"
-                    onClicked: {
-                        gallery.previewUrl = ""
-                        gallery.previewName = ""
-                        gallery.previewDeviceId = ""
-                        gallery.previewAssetId = ""
-                        gallery.previewState = ""
-                        gallery.previewError = ""
+                Label {
+                    text: qsTr("%1 of %2").arg(gallery.position + 1).arg(gallery.media.length)
+                    color: Theme.secondaryText
+                }
+                IconButton {
+                    label: qsTr("Close preview")
+                    iconName: "close"
+                    onClicked: viewer.close()
+                }
+            }
+            RowLayout {
+                Layout.fillHeight: true
+                IconButton {
+                    iconName: "forward"
+                    rotation: 180
+                    label: qsTr("Previous photo")
+                    enabled: gallery.position > 0
+                    onClicked: gallery.move(-1)
+                }
+                Item {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    Image {
+                        id: previewImage
+                        anchors.fill: parent
+                        source: viewer.visible ? viewer.sourceUrl : ""
+                        sourceSize: Qt.size(2560, 2560)
+                        asynchronous: true
+                        autoTransform: true
+                        cache: false
+                        fillMode: Image.PreserveAspectFit
+                    }
+                    Label {
+                        anchors.centerIn: parent
+                        visible: previewImage.status === Image.Error || previewImage.status === Image.Null
+                        text: qsTr("Preview unavailable")
                     }
                 }
+                IconButton {
+                    iconName: "forward"
+                    label: qsTr("Next photo")
+                    enabled: gallery.position + 1 < gallery.media.length
+                    onClicked: gallery.move(1)
+                }
             }
-            Text {
+            Label {
                 Layout.fillWidth: true
-                visible: gallery.previewAssetId !== "" && gallery.previewUrl === ""
-                text: gallery.previewState === "failed"
-                    ? qsTr("Preview failed: %1").arg(gallery.previewError)
-                    : qsTr("Waiting for the phone to send the preview…")
+                horizontalAlignment: Text.AlignHCenter
+                text: viewer.waiting ? qsTr("Waiting for the phone to send a preview…")
+                    : viewer.previewKey === gallery.cursor && Service.photoPreviewStatus ? Service.photoPreviewStatus
+                    : gallery.current.previewState === "failed" ? qsTr("Preview unavailable. Try again when connected.")
+                    : [gallery.current.deviceName, gallery.current.captureDate, Theme.fileSize(gallery.current.size || 0)].filter(Boolean).join(" · ")
                 color: Theme.secondaryText
-                wrapMode: Text.WordWrap
             }
-            Image {
-                id: previewImage
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                visible: gallery.previewUrl !== ""
-                source: gallery.previewUrl
-                sourceSize.width: 1600
-                sourceSize.height: 1200
-                asynchronous: true
-                cache: false
-                fillMode: Image.PreserveAspectFit
-            }
-            Text {
-                Layout.fillWidth: true
-                visible: previewImage.status === Image.Error
-                text: qsTr("This image could not be displayed.")
-                color: Theme.secondaryText
+            RowLayout {
+                Layout.alignment: Qt.AlignHCenter
+                NavButton {
+                    visible: !viewer.original && !gallery.current.previewUrl && !gallery.current.isVideo && gallery.current.size <= 67108864
+                    objectName: "fullQuality"
+                    label: qsTr("Full quality")
+                    symbol: "maximize"
+                    enabled: Service.available && !viewer.waiting
+                    onClicked: {
+                        viewer.previewKey = gallery.cursor;
+                        Service.queueSelectedMediaPreview(gallery.current.deviceId, gallery.current.id);
+                    }
+                }
+                NavButton {
+                    label: qsTr("Open original")
+                    symbol: "outgoing"
+                    enabled: Service.available
+                    onClicked: {
+                        Service.openPhonePhoto(gallery.current.deviceId, gallery.current.id);
+                        viewer.close();
+                    }
+                }
+                NavButton {
+                    visible: !gallery.selecting
+                    label: gallery.current.importState === "completed" ? qsTr("Downloaded")
+                        : gallery.eligible(gallery.current) ? qsTr("Download") : qsTr("Queued")
+                    current: true
+                    symbol: "download"
+                    enabled: Service.available && !gallery.busy && gallery.eligible(gallery.current)
+                    onClicked: {
+                        gallery.download([gallery.current]);
+                        viewer.close();
+                    }
+                }
             }
         }
     }

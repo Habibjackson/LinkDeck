@@ -12,12 +12,9 @@ Rectangle {
     property int page: 0
     property bool peoplePage: false
     property var items: []
-    property var callThreads: []
     property int selectedIndex: -1
     property bool initialLoading: false
-    property var sections: ({})
     required property SnapshotListModel listModel
-    readonly property var section: pane.sections[pane.page] || ({})
 
     signal itemSelected(int index)
     signal pageRequested(int target)
@@ -35,9 +32,11 @@ Rectangle {
             searchDelay.restart();
     }
     function scrollToTop() {
-        contextList.positionViewAtBeginning();
+        photos.scrollToTop();
         peopleList.positionViewAtBeginning();
-        photoGrid.positionViewAtBeginning();
+    }
+    function previewPhoto(entry: var): void {
+        photos.preview(entry);
     }
 
     objectName: "listPane"
@@ -92,59 +91,12 @@ Rectangle {
     ColumnLayout {
         anchors.fill: parent
         spacing: 0
-        RowLayout {
-            visible: !pane.peoplePage
+        PhotosView {
+            id: photos
+            visible: pane.page === 3
             Layout.fillWidth: true
-            Layout.leftMargin: Theme.space3
-            Layout.rightMargin: Theme.space2
-            Layout.topMargin: Theme.space4
-            spacing: 0
-            Text {
-                Layout.fillWidth: true
-                text: pane.section.label
-                color: Theme.text
-                font.family: Theme.fontFamily
-                font.pointSize: 24
-                font.weight: Font.DemiBold
-            }
-            IconButton {
-                visible: pane.page === 3
-                label: qsTr("Sync photos")
-                iconName: "refresh"
-                onClicked: if (Service.deviceInfo.length)
-                    Service.syncPhone(String(Service.deviceInfo[0].id))
-            }
-            IconButton {
-                visible: pane.page === 3
-                label: qsTr("List view")
-                iconName: "list"
-                selected: !Theme.photoGrid
-                onClicked: Theme.photoGrid = false
-            }
-            IconButton {
-                visible: pane.page === 3
-                label: qsTr("Grid view")
-                iconName: "grid"
-                selected: Theme.photoGrid
-                onClicked: Theme.photoGrid = true
-            }
-        }
-        Text {
-            visible: !pane.peoplePage
-            Layout.fillWidth: true
-            Layout.leftMargin: Theme.space3
-            Layout.rightMargin: Theme.space3
-            Layout.topMargin: 9
-            Layout.bottomMargin: Theme.space2
-            text: pane.page === 5 ? qsTr("Recent") : pane.page === 3 ? qsTr("On your phone") : pane.page === 6 ? qsTr("People") : pane.section.detail
-            color: Theme.secondaryText
-            font.pointSize: 10
-        }
-        Rectangle {
-            Layout.fillWidth: true
-            Layout.preferredHeight: 1
-            color: Theme.divider
-            Accessible.ignored: true
+            Layout.fillHeight: true
+            loading: pane.initialLoading
         }
         RowLayout {
             visible: pane.page === 5 || pane.page === 6
@@ -234,147 +186,15 @@ Rectangle {
                 Service.searchPhoneContacts(contactSearch.text)
         }
         Text {
-            visible: pane.items.length === 0
+            visible: pane.peoplePage && pane.items.length === 0
             Layout.fillWidth: true
             Layout.leftMargin: Theme.space3
             Layout.rightMargin: Theme.space3
             Layout.topMargin: Theme.space3
-            text: pane.initialLoading && Service.deviceCount > 0 ? qsTr("Loading your phone data…") : pane.page === 3 ? qsTr("Allow photos in the Android app to see them here.") : (pane.page === 6 || pane.page === 8) ? qsTr("Allow contacts in the Android app to see them here.") : pane.page === 5 ? qsTr("Recent calls will appear here after Android access is granted.") : qsTr("Choose a section or use the controls on the right.")
+            text: pane.initialLoading && Service.deviceCount > 0 ? qsTr("Loading your phone data…") : (pane.page === 6 || pane.page === 8) ? qsTr("Allow contacts in the Android app to see them here.") : pane.page === 5 ? qsTr("Recent calls will appear here after Android access is granted.") : qsTr("Choose a section or use the controls on the right.")
             color: Theme.mutedText
             wrapMode: Text.WordWrap
             font.pointSize: 10
-        }
-        ListView {
-            id: contextList
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            visible: pane.items.length > 0 && !pane.peoplePage && (pane.page !== 3 || !Theme.photoGrid)
-            model: pane.listModel
-            onVisibleChanged: if (visible && pane.page === 3)
-                Qt.callLater(function () {
-                    contextList.forceLayout();
-                    contextList.positionViewAtIndex(pane.selectedIndex, ListView.Contain);
-                })
-            spacing: 0
-            clip: true
-            reuseItems: true
-            delegate: T.AbstractButton {
-                id: contextCard
-                required property int index
-                required property var modelData
-                readonly property string primaryText: pane.page === 3 || pane.page === 2 ? String(modelData.fileName || "") : pane.page === 6 || pane.page === 5 ? String(modelData.name || modelData.number || "") : pane.page === 4 ? String(modelData.title || modelData.app || "") : String(modelData.text || "")
-                readonly property bool repeatedCallerName: pane.page === 5 && pane.callThreads.filter(function (call) {
-                    return String(call.name || "") === String(contextCard.modelData.name || "");
-                }).length > 1
-                width: ListView.view.width
-                height: 92
-                leftPadding: Theme.space3
-                rightPadding: Theme.space3
-                activeFocusOnTab: true
-                Accessible.name: primaryText
-                onClicked: {
-                    pane.itemSelected(index);
-                    if (pane.page === 3)
-                        Service.openPhonePhoto(String(modelData.deviceId), String(modelData.id));
-                }
-                background: Rectangle {
-                    color: pane.selectedIndex === contextCard.index ? Theme.selectedRow : contextCard.hovered ? Theme.surfaceRaised : "transparent"
-                    Behavior on color {
-                        ColorAnimation {
-                            duration: Theme.motionFast
-                        }
-                    }
-                    border.color: Theme.accent
-                    border.width: contextCard.visualFocus ? 2 : 0
-                    Rectangle {
-                        anchors.left: parent.left
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: 3
-                        height: pane.selectedIndex === contextCard.index ? 28 : 0
-                        radius: 2
-                        color: Theme.accent
-                        Behavior on height {
-                            NumberAnimation {
-                                duration: Theme.motionNormal
-                                easing.type: Easing.OutCubic
-                            }
-                        }
-                    }
-                }
-                contentItem: RowLayout {
-                    spacing: Theme.space2
-                    PersonAvatar {
-                        visible: pane.page === 5 || pane.page === 6
-                        name: contextCard.primaryText
-                        Layout.preferredWidth: 46
-                        Layout.preferredHeight: 46
-                        size: 46
-                    }
-                    Rectangle {
-                        visible: !pane.peoplePage
-                        Layout.preferredWidth: 50
-                        Layout.preferredHeight: 50
-                        radius: 7
-                        color: Theme.accentSoft
-                        clip: true
-                        Image {
-                            id: listThumbnail
-                            anchors.fill: parent
-                            visible: pane.page === 3
-                            source: visible ? String(contextCard.modelData.thumbnailUrl || "") : ""
-                            sourceSize: Qt.size(120, 120)
-                            asynchronous: true
-                            fillMode: Image.PreserveAspectCrop
-                        }
-                        AppIcon {
-                            anchors.fill: parent
-                            anchors.margins: 5
-                            visible: pane.page === 4
-                            appName: String(contextCard.modelData.app || "")
-                            source: String(contextCard.modelData.iconUrl || "")
-                        }
-                        LineIcon {
-                            anchors.centerIn: parent
-                            visible: pane.page !== 4 && (pane.page !== 3 || listThumbnail.status !== Image.Ready)
-                            name: pane.page === 3 ? "photos" : pane.page === 4 ? "notifications" : pane.page === 2 ? "files" : "send"
-                            color: Theme.accent
-                        }
-                    }
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: 6
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: Theme.space1
-                            Text {
-                                Layout.fillWidth: true
-                                text: contextCard.primaryText
-                                textFormat: Text.PlainText
-                                color: Theme.text
-                                font.family: Theme.fontFamily
-                                font.pointSize: 11
-                                font.weight: Font.DemiBold
-                                elide: Text.ElideRight
-                            }
-                            Text {
-                                visible: pane.page === 5
-                                text: pane.page === 5 ? Theme.shortDate(contextCard.modelData.atMs) : ""
-                                color: Theme.mutedText
-                                font.pointSize: 9
-                            }
-                        }
-                        Text {
-                            Layout.fillWidth: true
-                            text: pane.page === 3 ? String(contextCard.modelData.captureDate || "") : pane.page === 6 ? String(contextCard.modelData.numbers || "") : pane.page === 5 ? contextCard.repeatedCallerName ? String(contextCard.modelData.number || "") : Theme.callLabel(String(contextCard.modelData.type || "")) : pane.page === 4 ? String(contextCard.modelData.body || contextCard.modelData.app || "") : String(contextCard.modelData.deviceName || "")
-                            textFormat: Text.PlainText
-                            color: pane.page === 5 && contextCard.modelData.type === "missed" ? Theme.danger : Theme.secondaryText
-                            font.family: Theme.fontFamily
-                            font.pointSize: 10
-                            elide: Text.ElideRight
-                        }
-                    }
-                }
-            }
         }
         ListView {
             id: peopleList
@@ -427,117 +247,18 @@ Rectangle {
                 }
             }
         }
-        GridView {
-            id: photoGrid
-            objectName: "photoGrid"
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            Layout.margins: Theme.space1
-            visible: pane.page === 3 && Theme.photoGrid && pane.items.length > 0
-            model: pane.listModel
-            cellWidth: width / Math.max(2, Math.floor(width / 180))
-            onVisibleChanged: if (visible)
-                Qt.callLater(function () {
-                    photoGrid.forceLayout();
-                    photoGrid.positionViewAtIndex(pane.selectedIndex, GridView.Contain);
-                })
-            cellHeight: cellWidth
-            clip: true
-            reuseItems: true
-            delegate: T.AbstractButton {
-                id: photoTile
-                hoverEnabled: true
-                objectName: "photoTile"
-                required property int index
-                required property var modelData
-                width: photoGrid.cellWidth
-                height: photoGrid.cellHeight
-                padding: 4
-                activeFocusOnTab: true
-                Accessible.name: qsTr("Open %1 in image viewer").arg(String(modelData.fileName || ""))
-                onClicked: {
-                    pane.itemSelected(index);
-                    Service.openPhonePhoto(String(modelData.deviceId), String(modelData.id));
-                }
-                background: Rectangle {
-                    anchors.fill: parent
-                    anchors.margins: 3
-                    radius: Theme.radius
-                    color: pane.selectedIndex === photoTile.index ? Theme.selectedRow : photoTile.hovered ? Theme.rowHover : "transparent"
-                    border.color: Theme.accent
-                    border.width: photoTile.visualFocus ? 2 : 0
-                }
-                contentItem: Rectangle {
-                    color: Theme.surfaceRaised
-                    radius: Theme.radius
-                    clip: true
-                    Image {
-                        id: gridThumbnail
-                        anchors.fill: parent
-                        source: String(photoTile.modelData.thumbnailUrl || "")
-                        sourceSize: Qt.size(320, 320)
-                        asynchronous: true
-                        fillMode: Image.PreserveAspectCrop
-                    }
-                    LineIcon {
-                        anchors.centerIn: parent
-                        name: "photos"
-                        visible: gridThumbnail.status !== Image.Ready
-                    }
-                    Rectangle {
-                        objectName: "photoHoverLabel"
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.bottom: parent.bottom
-                        height: 46
-                        color: Theme.photoCaption
-                        opacity: photoTile.hovered || photoTile.visualFocus ? 1 : 0
-                        Behavior on opacity {
-                            NumberAnimation {
-                                duration: Theme.motionFast
-                            }
-                        }
-                        Column {
-                            anchors.fill: parent
-                            anchors.margins: 8
-                            spacing: 2
-                            Text {
-                                width: parent.width
-                                text: String(photoTile.modelData.fileName || "")
-                                textFormat: Text.PlainText
-                                color: "white"
-                                elide: Text.ElideRight
-                                font.pixelSize: 12
-                            }
-                            Text {
-                                width: parent.width
-                                text: String(photoTile.modelData.captureDate || "")
-                                color: "#dddddd"
-                                elide: Text.ElideRight
-                                font.pixelSize: 10
-                            }
-                        }
-                    }
-                }
-            }
-        }
         NavButton {
-            visible: pane.page === 3 && Service.selectedMediaHasMore || (pane.page === 6 || pane.page === 8) && Service.phoneContactsHasMore
+            visible: (pane.page === 6 || pane.page === 8) && Service.phoneContactsHasMore
             Layout.fillWidth: true
             Layout.leftMargin: Theme.space3
             Layout.rightMargin: Theme.space3
             Layout.bottomMargin: Theme.space2
             label: qsTr("Load more")
             symbol: "↓"
-            onClicked: {
-                if (pane.page === 3)
-                    Service.loadMoreSelectedMedia();
-                else
-                    Service.loadMorePhoneContacts();
-            }
+            onClicked: Service.loadMorePhoneContacts()
         }
         Item {
-            Layout.fillHeight: pane.items.length === 0
+            Layout.fillHeight: pane.peoplePage && pane.items.length === 0
         }
     }
 }

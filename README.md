@@ -9,9 +9,9 @@ user-initiated text/link sharing in both directions, selected Android notificati
 and approved Android-to-Linux file sending through Android's Share sheet.
 The phone asks Android for photo access; the user can grant all photos or a
 selected set on supported Android versions. The PC Photos page displays
-sharp thumbnails for the allowed library. Clicking a photo downloads its
-original into the dated Pictures/LinkDeck folder and opens it in the default
-image viewer; previously downloaded originals open immediately, including offline. The phone can also share contacts and, with a separate
+thumbnails for the allowed library. Click a photo for a fullscreen preview.
+**Open original** downloads the file if needed and opens it in the default
+viewer. Previously downloaded originals open offline. The phone can also share contacts and, with a separate
 permission, recent call history alongside the PC dialer. The desktop
 can also queue a selected file for a phone to download and
 save in `Downloads/LinkDeck`. Android can instead use a user-selected folder
@@ -130,9 +130,19 @@ sync or ring action.
 Press **Ctrl+0** for Home. Ctrl+1 through Ctrl+5 open Calls, Photos, Contacts,
 Transfers and Messages respectively. The folder button opens Transfers and
 the gear opens Settings and paired devices.
-Photos has List and Grid controls; the layout choice is remembered. The grid
-shows labels on hover or keyboard focus and uses the full workspace width. Contact and
-recent-call rows reserve space for hover actions so labels do not move.
+
+Photos groups the library by capture date and remembers your grid or list
+preference. Choose **Select**, pick up to 20 items per phone, then choose
+**Download**. Originals are saved under `Pictures/LinkDeck` by capture date.
+Items the phone queue cannot accept stay selected for retry. Use **Load more**
+to browse older items without losing your selection.
+
+Use the arrow keys to navigate, Space to toggle selection and Enter to preview.
+In fullscreen, Left and Right switch photos and Escape returns to the gallery.
+**Full quality** requests a temporary preview for supported images up to
+64 MiB. Browsing thumbnails does not request an original.
+
+Contact and recent-call rows reserve space for hover actions so labels do not move.
 The desktop adapts down to 640×520: the phone sidebar becomes a slim rail on
 narrow windows, keeping its wallpaper preview, battery, notifications, and sync
 shortcut visible. Clicking the phone opens the full controls. The full sidebar

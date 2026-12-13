@@ -865,24 +865,22 @@ void ServiceClient::checkPhotoFile()
 void ServiceClient::queueSelectedMediaImport(const QString &deviceId,
     const QString &assetId)
 {
-    if (!m_available || deviceId.isEmpty() || assetId.isEmpty())
+    if (!m_available || deviceId.isEmpty() || assetId.isEmpty()) {
+        emit photoImportRequested(deviceId, assetId, false);
         return;
-    m_photoImportStatus = QStringLiteral("Requesting original from phone…");
-    emit selectedMediaChanged();
-    QDBusInterface service(QString::fromLatin1(ServiceName), QString::fromLatin1(ObjectPath),
-        QString::fromLatin1(ServiceName), QDBusConnection::sessionBus());
-    auto *watcher = new QDBusPendingCallWatcher(service.asyncCall(
-        QStringLiteral("QueueSelectedMediaImport"), deviceId, assetId), this);
-    connect(watcher, &QDBusPendingCallWatcher::finished, this,
-        [this, watcher]() {
-            QDBusPendingReply<QString> reply = *watcher;
-            watcher->deleteLater();
-            m_photoImportStatus = reply.isError() || reply.value().isEmpty()
-                ? QStringLiteral("Could not request this original")
-                : QStringLiteral("Waiting for the phone to send this original");
-            emit selectedMediaChanged();
-            refreshSelectedMedia();
-        });
+    }
+    auto bus = QDBusConnection::sessionBus();
+    auto message = QDBusMessage::createMethodCall(QString::fromLatin1(ServiceName),
+        QString::fromLatin1(ObjectPath), QString::fromLatin1(ServiceName),
+        QStringLiteral("QueueSelectedMediaImport"));
+    message << deviceId << assetId;
+    auto *watcher = new QDBusPendingCallWatcher(bus.asyncCall(message), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher, deviceId, assetId]() {
+        QDBusPendingReply<QString> reply = *watcher;
+        watcher->deleteLater();
+        emit photoImportRequested(deviceId, assetId, !reply.isError() && !reply.value().isEmpty());
+        onSelectedMediaChanged();
+    });
 }
 
 void ServiceClient::queueSelectedMediaPreview(const QString &deviceId,

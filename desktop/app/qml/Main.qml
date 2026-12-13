@@ -203,7 +203,7 @@ Window {
     }
     SnapshotListModel {
         id: contextModel
-        items: root.contextItems
+        items: root.peoplePage ? root.contextItems : []
     }
 
     onPageChanged: {
@@ -447,10 +447,8 @@ Window {
                             page: root.page
                             peoplePage: root.peoplePage
                             items: root.contextItems
-                            callThreads: root.callThreads
                             selectedIndex: root.selectedIndex
                             initialLoading: root.initialLoading
-                            sections: root.sections
                             listModel: contextModel
                             onItemSelected: function (index) {
                                 root.selectItem(index);
@@ -569,8 +567,7 @@ Window {
                                             }
                                             onPhotoRequested: function (entry) {
                                                 root.page = 3;
-                                                root.selectItem(root.contextItems.findIndex(item => root.itemKey(item) === root.itemKey(entry)));
-                                                Service.openPhonePhoto(String(entry.deviceId), String(entry.id));
+                                                listPane.previewPhoto(entry);
                                             }
                                             onCallRequested: function (entry) {
                                                 root.page = 5;

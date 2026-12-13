@@ -33,6 +33,9 @@ public:
     QString ringTarget, ringValue, syncTarget;
     QVariantMap mutedApps;
     QStringList dismissed;
+    QStringList photoRequests;
+    QString rejectedPhoto;
+    QString requestedPreview;
     QString networkIssue;
     bool anotherPhone = false;
     bool online = true;
@@ -64,6 +67,24 @@ public slots:
     QVariantList PhoneContactsPage(int offset, int limit, const QString &) { return contacts.mid(offset, limit); }
     QVariantList DialerContacts(const QString &number) { return number.isEmpty() ? QVariantList{} : QVariantList{QVariantMap{{"id", "0"}, {"deviceId", "phone"}, {"name", "Maya Chen"}, {"matchedNumber", "+15550100100"}, {"numbers", QStringList{"+15550100100"}}}}; }
     QVariantList RecentPhoneCalls() { return calls; }
+    QString QueueSelectedMediaPreview(const QString &device, const QString &asset) {
+        requestedPreview = device + "/" + asset;
+        return "preview-request";
+    }
+    QString QueueSelectedMediaImport(const QString &device, const QString &asset) {
+        const auto key = device + "/" + asset;
+        photoRequests.append(key);
+        if (key == rejectedPhoto) return {};
+        for (auto &value : media) {
+            auto entry = value.toMap();
+            if (entry.value("deviceId") == device && entry.value("id") == asset) {
+                entry.insert("importState", "queued");
+                value = entry;
+                return key;
+            }
+        }
+        return {};
+    }
     QVariantList SelectedMediaPage(int offset, int limit) { return media.mid(offset, limit); }
     QVariantList Notifications() { return notifications; }
     bool SetNotificationMuted(const QString &package, const QString &app, bool muted) {
@@ -142,7 +163,7 @@ private slots:
         service.state.insert("wallpaperUrl", url); service.state.insert("wallpaperState", "ready");
         for (int i = 0; i < 180; ++i) {
             service.contacts.append(QVariantMap{{"id", QString::number(i)}, {"deviceId", "phone"}, {"name", i == 0 ? "Maya Chen" : QString("Contact %1 with a long display name").arg(i)}, {"numbers", QStringList{QString("+1555010%1").arg(i, 4, 10, QChar('0'))}}, {"photoUrl", url}});
-            service.media.append(QVariantMap{{"id", QString::number(i)}, {"deviceId", "phone"}, {"fileName", QString("Photo %1.jpg").arg(i)}, {"thumbnailUrl", url}, {"captureDate", "2026-11-13"}});
+            service.media.append(QVariantMap{{"id", QString::number(i)}, {"deviceId", "phone"}, {"fileName", QString("Photo %1.jpg").arg(i)}, {"size", 2000000}, {"thumbnailUrl", url}, {"captureDate", "2026-11-13"}});
         }
         for (int i = 0; i < 30; ++i)
             service.notifications.append(QVariantMap{{"sourceKey", QString::number(i)}, {"deviceId", "phone"}, {"app", "Calendar"}, {"title", QString("Meeting %1").arg(i)}, {"body", "Your next meeting starts in 10 minutes."}, {"postedAt", "2026-11-13T08:00:00Z"}});
@@ -488,6 +509,86 @@ private slots:
         service.notifications = original;
         client->refresh();
         QTRY_COMPARE(client->notifications().size(), original.size());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+    void galleryGroupsSelectsRetriesAndPreviews() {
+        const auto original = service.media;
+        auto other = service.media[1].toMap();
+        other["id"] = "0";
+        other["deviceId"] = "other";
+        other["deviceName"] = "Work phone";
+        service.media[1] = other;
+        for (int i = 2; i < service.media.size(); ++i) {
+            auto entry = service.media[i].toMap();
+            entry["captureDate"] = "2026-11-12";
+            if (i == 2) entry["importState"] = "completed";
+            service.media[i] = entry;
+        }
+        client->refreshSelectedMedia();
+        QTRY_COMPARE(client->selectedMedia()[1].toMap().value("deviceId").toString(), "other");
+        page(3, 640, 520);
+        shot("gallery-initial");
+        auto *gallery = item("photoGallery");
+        QVERIFY(gallery && gallery->isVisible());
+        QVERIFY(item("captureDay0") && item("captureDay0")->property("text").toString().contains("13"));
+        QVERIFY(item("photoTile0") && item("photoTile1") && item("photoTile2"));
+        QVERIFY(rect(item("photoTile2")).top() > rect(item("photoTile0")).bottom());
+        QVERIFY(QMetaObject::invokeMethod(item("photoSelect"), "clicked"));
+        QVERIFY(QMetaObject::invokeMethod(item("photoTile0"), "clicked"));
+        QTest::keyClick(window, Qt::Key_Right);
+        QTest::keyClick(window, Qt::Key_Space);
+        QTRY_COMPARE(item("photoTile1")->property("marked").toBool(), true);
+        QVERIFY(QMetaObject::invokeMethod(item("photoTile2"), "clicked"));
+        QVERIFY(!item("photoTile2")->property("marked").toBool());
+        QTest::qWait(100);
+        shot("gallery-selected");
+        QVERIFY(QMetaObject::invokeMethod(item("loadMorePhotos"), "clicked"));
+        QTRY_COMPARE(client->selectedMedia().size(), 100);
+        QVERIFY(item("photoTile0")->property("marked").toBool());
+        QVERIFY(QMetaObject::invokeMethod(item("photoListMode"), "clicked"));
+        theme->setProperty("dark", false);
+        QTest::qWait(100);
+        QTRY_VERIFY(item("photoTile1") && item("photoTile1")->property("marked").toBool());
+        shot("gallery-list");
+        service.rejectedPhoto = "other/0";
+        QVERIFY(QMetaObject::invokeMethod(item("photoDownload"), "clicked"));
+        QTRY_COMPARE(service.photoRequests.size(), 2);
+        QTRY_VERIFY(!gallery->property("busy").toBool());
+        QCOMPARE(service.photoRequests, QStringList({"phone/0", "other/0"}));
+        QVERIFY(!item("photoTile0")->property("marked").toBool());
+        QVERIFY(item("photoTile1")->property("marked").toBool());
+        service.rejectedPhoto.clear();
+        QVERIFY(QMetaObject::invokeMethod(item("photoDownload"), "clicked"));
+        QTRY_COMPARE(service.photoRequests.size(), 3);
+        QCOMPARE(service.photoRequests.last(), "other/0");
+        QTRY_VERIFY(!gallery->property("selecting").toBool());
+        theme->setProperty("dark", true);
+        QVERIFY(QMetaObject::invokeMethod(item("photoGridMode"), "clicked"));
+        QTest::qWait(100);
+        QVERIFY(QMetaObject::invokeMethod(item("photoTile0"), "clicked"));
+        auto *viewer = window->findChild<QQuickWindow *>("photoViewer");
+        QVERIFY(viewer);
+        QTRY_COMPARE(viewer->visibility(), QWindow::FullScreen);
+        QTRY_VERIFY(viewer->isActive() && viewer->activeFocusItem());
+        QTest::keyClick(viewer, Qt::Key_Right);
+        QTRY_COMPARE(gallery->property("position").toInt(), 1);
+        QTest::qWait(100);
+        const QString path = qEnvironmentVariable("LINKDECK_UI_SCREENSHOTS");
+        if (!path.isEmpty()) viewer->grabWindow().save(path + "/gallery-preview.png");
+        QVERIFY(service.requestedPreview.isEmpty());
+        auto *quality = named(viewer->contentItem(), "fullQuality");
+        QVERIFY(quality && quality->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(quality, "clicked"));
+        QTRY_COMPARE(service.requestedPreview, "other/0");
+        QTest::keyClick(viewer, Qt::Key_Left);
+        QTRY_COMPARE(gallery->property("position").toInt(), 0);
+        QTest::keyClick(viewer, Qt::Key_Escape);
+        QTRY_VERIFY(!viewer->isVisible());
+        QCOMPARE(service.photoRequests.size(), 3);
+        service.media = original;
+        client->refreshSelectedMedia();
+        QTRY_COMPARE(client->selectedMedia()[1].toMap().value("deviceId").toString(), "phone");
+        page(0);
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
     void dropReviewAndQueueFiles() {

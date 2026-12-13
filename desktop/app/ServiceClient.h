@@ -182,6 +182,7 @@ signals:
     void notificationRetentionChanged();
     void transfersChanged();
     void photosChanged();
+    void photoImportRequested(const QString &deviceId, const QString &assetId, bool accepted);
     void selectedMediaChanged();
     void phonePeopleChanged();
     void fileSelectionChanged();

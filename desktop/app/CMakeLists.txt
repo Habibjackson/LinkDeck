@@ -20,6 +20,7 @@ qt_add_qml_module(linkdeck
         qml/PhoneSidebar.qml
         qml/AppHeader.qml
         qml/ContextListPane.qml
+        qml/PhotosView.qml
         qml/TransfersPane.qml
         qml/FileSendDialog.qml
         qml/SettingsPane.qml
