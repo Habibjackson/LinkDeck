@@ -21,6 +21,56 @@ Window {
         notices: root.visibleNotifications
     }
     ShareDialog { id: shareDialog }
+    FileSendDialog {
+        id: fileDialog
+        onQueued: root.page = 2
+    }
+    DropArea {
+        id: fileDrop
+        objectName: "windowFileDrop"
+        anchors.fill: parent
+        z: 20
+        enabled: !fileDialog.visible && !root.needsPairing && !root.pairingOpen && root.pendingRevokeId === ""
+            && !shareDialog.visible && !diagnostics.visible && !notificationCenter.visible
+            && !phoneDrawer.visible && !contactsDrawer.visible
+        onEntered: drag => drag.accepted = drag.hasUrls && !!(drag.supportedActions & Qt.CopyAction)
+        onDropped: drop => {
+            Service.addFiles(drop.urls);
+            drop.accept(Qt.CopyAction);
+            fileDialog.open();
+        }
+        Rectangle {
+            visible: fileDrop.containsDrag
+            anchors.fill: parent
+            color: Theme.scrim
+            Rectangle {
+                anchors.centerIn: parent
+                width: 360
+                height: 152
+                color: Theme.surfaceRaised
+                radius: Theme.panelRadius
+                border.color: Theme.accent
+                border.width: 2
+                ColumnLayout {
+                    anchors.centerIn: parent
+                    spacing: 14
+                    LineIcon {
+                        Layout.alignment: Qt.AlignHCenter
+                        Layout.preferredWidth: 36
+                        Layout.preferredHeight: 36
+                        name: "files"
+                        color: Theme.accent
+                    }
+                    Text {
+                        text: qsTr("Drop to review files")
+                        color: Theme.text
+                        font.pixelSize: 20
+                        font.weight: Font.DemiBold
+                    }
+                }
+            }
+        }
+    }
 
     property int page: 0
     property var notificationDrafts: ({})
@@ -53,17 +103,8 @@ Window {
     readonly property bool peoplePage: page === 5 || page === 6 || page === 8
     property bool composingMessage: false
     property var dialerEntryOverride: null
-    function sendFile(): void {
-        if (Service.deviceCount === 1) {
-            Service.chooseFile(String(Service.deviceInfo[0].id));
-        } else {
-            transfersPane.fileSendOpen = true;
-            root.page = 2;
-        }
-    }
-
     function trayAction(action: string): void {
-        if (needsPairing || pairingOpen || pendingRevokeId !== "")
+        if (needsPairing || pairingOpen || pendingRevokeId !== "" || fileDialog.visible)
             return;
         notificationCenter.close();
         diagnostics.close();
@@ -78,7 +119,7 @@ Window {
             page = 7;
         } else if (action === "send") {
             page = 2;
-            sendFile();
+            fileDialog.open();
         } else if (action === "transfers") {
             page = 2;
             const pending = Service.transfers.find(item => item.state === "awaiting_approval");
@@ -250,7 +291,7 @@ Window {
 
     Shortcut {
         sequence: "Ctrl+Shift+N"
-        enabled: !root.needsPairing && !root.pairingOpen && !shareDialog.visible && !diagnostics.visible
+        enabled: !fileDialog.visible && !root.needsPairing && !root.pairingOpen && !shareDialog.visible && !diagnostics.visible
             && !notificationCenter.visible && root.pendingRevokeId === ""
         onActivated: {
             phoneDrawer.close();
@@ -260,32 +301,32 @@ Window {
     }
     Shortcut {
         sequence: "Ctrl+0"
-        enabled: !root.needsPairing && !root.pairingOpen && !shareDialog.opened
+        enabled: !fileDialog.visible && !root.needsPairing && !root.pairingOpen && !shareDialog.opened
         onActivated: root.page = 0
     }
     Shortcut {
         sequence: "Ctrl+1"
-        enabled: !root.needsPairing && !root.pairingOpen
+        enabled: !fileDialog.visible && !root.needsPairing && !root.pairingOpen
         onActivated: root.page = 5
     }
     Shortcut {
         sequence: "Ctrl+2"
-        enabled: !root.needsPairing && !root.pairingOpen
+        enabled: !fileDialog.visible && !root.needsPairing && !root.pairingOpen
         onActivated: root.page = 3
     }
     Shortcut {
         sequence: "Ctrl+3"
-        enabled: !root.needsPairing && !root.pairingOpen
+        enabled: !fileDialog.visible && !root.needsPairing && !root.pairingOpen
         onActivated: root.page = 6
     }
     Shortcut {
         sequence: "Ctrl+4"
-        enabled: !root.needsPairing && !root.pairingOpen
+        enabled: !fileDialog.visible && !root.needsPairing && !root.pairingOpen
         onActivated: root.page = 2
     }
     Shortcut {
         sequence: "Ctrl+5"
-        enabled: !root.needsPairing && !root.pairingOpen
+        enabled: !fileDialog.visible && !root.needsPairing && !root.pairingOpen
         onActivated: root.page = 8
     }
 
@@ -521,7 +562,7 @@ Window {
                                             onDiagnosticsRequested: diagnostics.open()
                                             onShareRequested: shareDialog.open()
                                             onPageRequested: target => root.page = target
-                                            onFileRequested: root.sendFile()
+                                            onFileRequested: fileDialog.open()
                                             onTransferRequested: function (fileId) {
                                                 root.page = 2;
                                                 transfersPane.revealTransfer(fileId);
@@ -540,6 +581,7 @@ Window {
 
                                     TransfersPane {
                                         id: transfersPane
+                                        onFileRequested: fileDialog.open()
                                         visible: root.page === 2
                                         Layout.fillWidth: true
                                         Layout.fillHeight: true

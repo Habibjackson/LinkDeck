@@ -495,6 +495,15 @@ void NetworkServer::rejectTransfer(const QString &transferId)
     socket->disconnectFromHost();
 }
 
+qint64 NetworkServer::outgoingBytesSent(const OutgoingFile &file) const
+{
+    for (auto it = m_sessions.cbegin(); it != m_sessions.cend(); ++it) {
+        if (it->deviceId == file.deviceId && it->outgoingFileId == file.id && it->outgoingSource)
+            return qMax<qint64>(0, file.size - it->outgoingRemaining - it.key()->bytesToWrite());
+    }
+    return -1;
+}
+
 bool NetworkServer::cancelOutgoingFile(const QString &deviceId, const QString &fileId)
 {
     if (!m_repository->removeOutgoingFile(deviceId, fileId,

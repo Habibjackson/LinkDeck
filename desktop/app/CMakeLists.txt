@@ -21,6 +21,7 @@ qt_add_qml_module(linkdeck
         qml/AppHeader.qml
         qml/ContextListPane.qml
         qml/TransfersPane.qml
+        qml/FileSendDialog.qml
         qml/SettingsPane.qml
         qml/UnpairDialog.qml
         qml/WindowChrome.qml

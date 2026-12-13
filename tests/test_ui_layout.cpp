@@ -8,6 +8,9 @@
 #include <QClipboard>
 #include <QDBusConnection>
 #include <QDir>
+#include <QDragEnterEvent>
+#include <QMimeData>
+#include <QCryptographicHash>
 #include <QImage>
 #include <QPainter>
 #include <QPointer>
@@ -25,6 +28,7 @@ class LayoutPhoneService : public QObject {
 public:
     QVariantList contacts, media, notifications, calls, transfers;
     QString shareTarget, shareText;
+    QVariantList queuedFiles;
     bool rejectShare = true;
     QString ringTarget, ringValue, syncTarget;
     QVariantMap mutedApps;
@@ -90,7 +94,13 @@ public slots:
         shareText.clear();
         return true;
     }
-    QVariantList OutgoingFiles() { return {}; }
+    QVariantList OutgoingFiles() { return queuedFiles; }
+    QString QueueFile(const QString &phone, const QString &path, qint64 size, const QString &hash, qint64 modified) {
+        const QString id = QString::number(queuedFiles.size() + 1);
+        queuedFiles.append(QVariantMap{{"id", id}, {"deviceId", phone}, {"deviceName", "Work phone"},
+            {"fileName", QFileInfo(path).fileName()}, {"size", size}, {"sha256", hash}, {"modified", modified}});
+        return id;
+    }
     QVariantList Photos() { return {}; }
     QVariantList Transfers() { return transfers; }
     QString TransferInbox() { return {}; }
@@ -480,6 +490,101 @@ private slots:
         QTRY_COMPARE(client->notifications().size(), original.size());
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
+    void dropReviewAndQueueFiles() {
+        page(0, 640, 520);
+        service.online = false;
+        service.anotherPhone = true;
+        client->refresh();
+        QTRY_COMPARE(client->deviceCount(), 2);
+        QTemporaryDir folder;
+        QVERIFY(folder.isValid());
+        QList<QUrl> urls;
+        for (const QString &name : QStringList{"Trip plan.txt", "Notes.txt", "Budget.csv"}) {
+            QFile file(folder.filePath(name));
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            QCOMPARE(file.write("review"), 6);
+            urls.append(QUrl::fromLocalFile(file.fileName()));
+        }
+        QMimeData mime;
+        mime.setUrls(urls + QList<QUrl>{urls.first(), QUrl::fromLocalFile(folder.path()), QUrl("https://example.org/file")});
+        const QPoint pos(312, 230);
+        QDragEnterEvent enter(pos, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(window, &enter);
+        QDragMoveEvent move(pos, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(window, &move);
+        QTRY_VERIFY(item("windowFileDrop")->property("containsDrag").toBool());
+        shot("drop-highlight");
+        QDropEvent drop(pos, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(window, &drop);
+        QVERIFY(drop.isAccepted());
+        QTRY_COMPARE(client->selectedFiles().size(), 3);
+        QVERIFY(!client->selectionMessage().isEmpty());
+        QTRY_VERIFY(item("queueFiles") && item("queueFiles")->isVisible());
+        QVERIFY(!item("queueFiles")->isEnabled());
+        QVERIFY(service.queuedFiles.isEmpty());
+        auto *picker = item("fileDestination");
+        QVERIFY(picker);
+        picker->forceActiveFocus();
+        QTest::keyClick(window, Qt::Key_Down);
+        QTRY_VERIFY(item("queueFiles")->isEnabled());
+        QTRY_COMPARE(item("queueFiles")->property("label").toString(), "Queue files");
+        QTest::qWait(100);
+        shot("review-compact");
+        QVERIFY(QMetaObject::invokeMethod(item("removeFile2"), "clicked"));
+        QCOMPARE(client->selectedFiles().size(), 2);
+        QFile changed(urls.at(1).toLocalFile());
+        QVERIFY(changed.open(QIODevice::Append));
+        QCOMPARE(changed.write("!"), 1);
+        changed.close();
+        QVERIFY(QMetaObject::invokeMethod(item("queueFiles"), "clicked"));
+        QTRY_VERIFY(!client->preparingFiles());
+        QCOMPARE(service.queuedFiles.size(), 1);
+        QCOMPARE(service.queuedFiles.first().toMap().value("deviceId").toString(), "phone");
+        QCOMPARE(service.queuedFiles.first().toMap().value("sha256").toString(),
+            QString::fromLatin1(QCryptographicHash::hash("review", QCryptographicHash::Sha256).toHex()));
+        QCOMPARE(client->selectedFiles().size(), 1);
+        QVERIFY(client->selectionMessage().contains("1 of 2"));
+        client->removeFile(0);
+        client->addFiles({urls.at(1), urls.at(2)});
+        theme->setProperty("dark", false);
+        window->resize(1280, 800);
+        QTest::qWait(100);
+        shot("review-light");
+        QVERIFY(QMetaObject::invokeMethod(item("queueFiles"), "clicked"));
+        QTRY_COMPARE(service.queuedFiles.size(), 3);
+        QTRY_VERIFY(!client->preparingFiles());
+        QTRY_COMPARE(window->property("page").toInt(), 2);
+        QTRY_COMPARE(client->outgoingFiles().size(), 3);
+        QVERIFY(client->selectedFiles().isEmpty());
+        QCOMPARE(service.queuedFiles.last().toMap().value("deviceId").toString(), "phone");
+        service.queuedFiles.clear();
+        service.online = true;
+        service.anotherPhone = false;
+        theme->setProperty("dark", true);
+        client->refresh();
+        QTRY_COMPARE(client->deviceCount(), 1);
+        QTRY_VERIFY(client->outgoingFiles().isEmpty());
+        QVERIFY(QMetaObject::invokeMethod(item("transferSend"), "clicked"));
+        QTRY_VERIFY(item("queueFiles") && item("queueFiles")->isVisible());
+        client->addFiles(urls);
+        for (int i = 0; i < 18; ++i)
+            service.queuedFiles.append(QVariantMap{{"id", QString::number(i)}, {"deviceId", "phone"},
+                {"fileName", "pending.txt"}, {"size", 10}, {"deviceName", "Phone"}});
+        client->refresh();
+        QTRY_COMPARE(client->outgoingFiles().size(), 18);
+        QVERIFY(!item("queueFiles")->isEnabled());
+        service.queuedFiles.clear();
+        client->refresh();
+        QTRY_VERIFY(item("queueFiles")->isEnabled());
+        client->queueFiles("phone");
+        client->stopPreparingFiles();
+        QTRY_VERIFY(!client->preparingFiles());
+        QCOMPARE(client->selectedFiles().size(), 3);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(client->selectedFiles().isEmpty());
+        QVERIFY(service.queuedFiles.isEmpty());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
     void trayReflectsStatusAndRestoresTheWindow() {
         page(0);
         TrayController tray(*client, *window);
@@ -538,6 +643,8 @@ private slots:
         action("sync")->trigger();
         QTRY_COMPARE(service.syncTarget, "phone");
         action("send")->trigger();
+        QTRY_VERIFY(item("queueFiles") && item("queueFiles")->isVisible());
+        QTest::keyClick(window, Qt::Key_Escape);
         QCOMPARE(window->property("page").toInt(), 2);
         service.anotherPhone = false;
         client->refresh();

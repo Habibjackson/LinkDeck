@@ -5,6 +5,8 @@
 #include <QDBusServiceWatcher>
 #include <QObject>
 #include <QTimer>
+#include <QUrl>
+#include <QFuture>
 #include <QtQml/qqmlregistration.h>
 
 namespace linkdeck {
@@ -57,6 +59,10 @@ class ServiceClient final : public QObject {
     Q_PROPERTY(QString photoPreviewStatus READ photoPreviewStatus
         NOTIFY selectedMediaChanged)
     Q_PROPERTY(QVariantList outgoingFiles READ outgoingFiles NOTIFY outgoingFilesChanged)
+    Q_PROPERTY(QVariantList selectedFiles READ selectedFiles NOTIFY fileSelectionChanged)
+    Q_PROPERTY(QString selectionMessage READ selectionMessage NOTIFY fileSelectionChanged)
+    Q_PROPERTY(bool preparingFiles READ preparingFiles NOTIFY fileSelectionChanged)
+    Q_PROPERTY(int fileProgress READ fileProgress NOTIFY fileProgressChanged)
     Q_PROPERTY(QString fileStatus READ fileStatus NOTIFY outgoingFilesChanged)
     Q_PROPERTY(bool startupAvailable READ startupAvailable NOTIFY startupChanged)
     Q_PROPERTY(bool startupEnabled READ startupEnabled NOTIFY startupChanged)
@@ -148,7 +154,16 @@ public:
     Q_INVOKABLE void loadMorePhoneContacts();
     Q_INVOKABLE void chooseTransferInbox();
     Q_INVOKABLE void resetTransferInbox();
-    Q_INVOKABLE void chooseFile(const QString &deviceId);
+    QVariantList selectedFiles() const { return m_selectedFiles; }
+    QString selectionMessage() const { return m_selectionMessage; }
+    bool preparingFiles() const { return !m_fileTarget.isEmpty(); }
+    int fileProgress() const { return m_fileProgress; }
+    Q_INVOKABLE void chooseFiles();
+    Q_INVOKABLE void addFiles(const QList<QUrl> &urls);
+    Q_INVOKABLE void removeFile(int index);
+    Q_INVOKABLE void resetFiles();
+    Q_INVOKABLE void queueFiles(const QString &deviceId);
+    Q_INVOKABLE void stopPreparingFiles();
     Q_INVOKABLE void cancelOutgoingFile(const QString &deviceId, const QString &fileId);
     Q_INVOKABLE void refreshStartup();
     Q_INVOKABLE void setStartupEnabled(bool enabled);
@@ -169,6 +184,9 @@ signals:
     void photosChanged();
     void selectedMediaChanged();
     void phonePeopleChanged();
+    void fileSelectionChanged();
+    void fileProgressChanged();
+    void filesQueued();
     void outgoingFilesChanged();
     void startupChanged();
 
@@ -195,6 +213,8 @@ private:
     void fetchPhotos();
     void fetchRecentPhoneCalls();
     void fetchOutgoingFiles();
+    void prepareNextFile();
+    void finishFileBatch(const QString &error);
 
     DeviceListModel m_devices;
     QVariantList m_deviceInfo;
@@ -268,6 +288,13 @@ private:
     QTimer m_galleryRefreshTimer;
     QString m_photoImportStatus;
     QString m_photoPreviewStatus;
+    QVariantList m_selectedFiles;
+    QString m_selectionMessage;
+    QString m_fileTarget;
+    int m_batchSize = 0;
+    int m_fileProgress = 0;
+    bool m_stopFiles = false;
+    QFuture<QByteArray> m_hash;
     QVariantList m_outgoingFiles;
     QString m_fileStatus;
     bool m_startupAvailable = false;

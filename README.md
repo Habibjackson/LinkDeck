@@ -172,7 +172,16 @@ installation and upgrade tests remain release work.
 
 ## Receiving files on Android
 
-On the PC, open **Transfers → Choose file** and select the destination phone.
+On the PC, drop local files onto the LinkDeck window or use **Transfers →
+Choose files**. Review the filenames, sizes and destination phone. Add or
+remove files before choosing **Send files**. If the phone is offline, use
+**Queue files**. Each phone can have up to 20 files waiting at once.
+
+LinkDeck checks the files one at a time. **Stop** leaves already queued
+files in Transfers. If a file changes or cannot be read, remove it and
+select it again. Keep the originals in place until Transfers shows **Saved
+on phone**. You can cancel a queued file from Transfers.
+
 On Android, open **Transfers → Receive**. With **Keep connected** on, choose
 **Enable file alerts** if prompted and allow notifications. LinkDeck checks
 for queued files about every 10 seconds on the existing connection. A single

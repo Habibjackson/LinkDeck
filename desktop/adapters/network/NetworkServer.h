@@ -46,6 +46,7 @@ public:
     bool approveTransfer(const QString &transferId, const QString &destinationDirectory);
     void rejectTransfer(const QString &transferId);
     std::optional<FileOffer> transferOffer(const QString &transferId) const;
+    qint64 outgoingBytesSent(const OutgoingFile &file) const;
     bool cancelOutgoingFile(const QString &deviceId, const QString &fileId);
     bool clearSelectedMedia(const QString &deviceId = {});
     QString queueSelectedMediaPreview(const QString &deviceId,

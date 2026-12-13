@@ -10,39 +10,9 @@
 #include <QStandardPaths>
 #include <QTimer>
 
-#include <fcntl.h>
-#include <sys/stat.h>
-#include <unistd.h>
+#include "OutgoingSource.h"
 
 namespace linkdeck {
-
-namespace {
-
-// Opens the queued file without following a final symlink and confirms the
-// descriptor still refers to the file that was queued. Returns -1 otherwise.
-int openUnchangedSource(const OutgoingFile &file)
-{
-    const QByteArray sourcePath = QFile::encodeName(file.path);
-    const int descriptor = ::open(sourcePath.constData(),
-        O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
-    if (descriptor < 0)
-        return -1;
-    struct stat openedInfo {};
-    const QString openedPath
-        = QFileInfo(QStringLiteral("/proc/self/fd/%1").arg(descriptor)).symLinkTarget();
-    const bool unchanged = ::fstat(descriptor, &openedInfo) == 0
-        && S_ISREG(openedInfo.st_mode) && openedInfo.st_size == file.size
-        && qint64(openedInfo.st_mtim.tv_sec) * 1000
-            + openedInfo.st_mtim.tv_nsec / 1000000 == file.modifiedMs
-        && openedPath == file.path;
-    if (!unchanged) {
-        ::close(descriptor);
-        return -1;
-    }
-    return descriptor;
-}
-
-} // namespace
 
 void NetworkServer::handleOutgoingFileList(QSslSocket *socket, Session &session,
     const protocol::Envelope &frame)
@@ -100,7 +70,7 @@ void NetworkServer::handleOutgoingFileGet(QSslSocket *socket, Session &session,
             QStringLiteral("Desktop source changed; queue it again"));
         return;
     }
-    const int descriptor = openUnchangedSource(*file);
+    const int descriptor = openUnchangedSource(file->path, file->size, file->modifiedMs);
     if (descriptor < 0) {
         sendError(socket, frame.id, QStringLiteral("CONFLICT"),
             QStringLiteral("Desktop source changed; queue it again"));
@@ -121,6 +91,7 @@ void NetworkServer::handleOutgoingFileGet(QSslSocket *socket, Session &session,
     session.outgoingSource = source;
     session.outgoingFileId = fileId;
     session.outgoingRemaining = file->size - qint64(offsetNumber);
+    emit outgoingFilesChanged();
     respond(socket, frame.id, {{QStringLiteral("fileId"), fileId},
         {QStringLiteral("offset"), offsetNumber},
         {QStringLiteral("size"), double(file->size)},

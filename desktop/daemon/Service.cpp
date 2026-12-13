@@ -607,6 +607,7 @@ QVariantList Service::OutgoingFiles() const
                 {QStringLiteral("deviceName"), device.name},
                 {QStringLiteral("fileName"), file.fileName},
                 {QStringLiteral("size"), file.size},
+                {QStringLiteral("sentBytes"), m_network->outgoingBytesSent(file)},
                 {QStringLiteral("createdAt"), file.createdAt},
             });
         }

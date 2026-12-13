@@ -1189,6 +1189,12 @@ void NetworkPairingTest::outgoingFileIsDeviceScopedAndStreamsFromOffset()
     get.operation = QStringLiteral("transfer.outgoing.get");
     get.body = {{QStringLiteral("fileId"), fileId},
         {QStringLiteral("offset"), 5}};
+    const auto queued = repository.outgoingFile(idA, fileId).value();
+    QCOMPARE(server.outgoingBytesSent(queued), -1);
+    qint64 startingOffset = -1;
+    connect(&server, &NetworkServer::outgoingFilesChanged, this, [&]() {
+        startingOffset = server.outgoingBytesSent(queued);
+    });
     a.write(protocol::encodeFrame(get));
     QTRY_VERIFY_WITH_TIMEOUT(a.bytesAvailable() >= 4, 3000);
     const QByteArray header = a.read(4);
@@ -1204,6 +1210,7 @@ void NetworkPairingTest::outgoingFileIsDeviceScopedAndStreamsFromOffset()
     QCOMPARE(response.envelope->body.value(QStringLiteral("sha256")).toString(), sha256);
     QCOMPARE(response.envelope->body.value(QStringLiteral("offset")).toInt(), 5);
     QTRY_VERIFY_WITH_TIMEOUT(a.bytesAvailable() >= bytes.size() - 5, 3000);
+    QCOMPARE(startingOffset, 5);
     QCOMPARE(a.read(bytes.size() - 5), bytes.mid(5));
     QTRY_VERIFY_WITH_TIMEOUT(a.state() == QAbstractSocket::UnconnectedState, 3000);
 

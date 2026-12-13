@@ -5,10 +5,9 @@ import QtQuick.Layouts
 // Sends a file to a phone and lists queued, active and past transfers.
 ColumnLayout {
     id: pane
-    property bool fileSendOpen: false
+    signal fileRequested()
 
     function revealTransfer(fileId: string): void {
-        fileSendOpen = false;
         Qt.callLater(function () {
             const index = Service.transfers.findIndex(entry => entry.id === fileId);
             if (index >= 0) {
@@ -30,42 +29,11 @@ ColumnLayout {
             font.weight: Font.DemiBold
         }
         NavButton {
-            label: pane.fileSendOpen ? qsTr("Hide") : qsTr("Choose file")
-            symbol: pane.fileSendOpen ? "−" : "+"
-            onClicked: pane.fileSendOpen = !pane.fileSendOpen
-        }
-    }
-    Text {
-        visible: pane.fileSendOpen
-        Layout.fillWidth: true
-        text: qsTr("Choose a target phone, then a local file. The phone must open LinkDeck and save it.")
-        color: Theme.secondaryText
-        wrapMode: Text.WordWrap
-    }
-    ListView {
-        visible: pane.fileSendOpen && Service.deviceCount > 0
-        Layout.fillWidth: true
-        Layout.preferredHeight: visible ? Math.min(Service.deviceCount * 52, 104) : 0
-        model: Service.devices
-        clip: true
-        delegate: RowLayout {
-            id: sendTarget
-            required property string deviceId
-            required property string deviceName
-            width: ListView.view.width
-            height: 52
-            Text {
-                Layout.fillWidth: true
-                text: sendTarget.deviceName
-                textFormat: Text.PlainText
-                color: Theme.secondaryText
-                elide: Text.ElideRight
-            }
-            NavButton {
-                label: qsTr("Select file")
-                symbol: "→"
-                onClicked: Service.chooseFile(sendTarget.deviceId)
-            }
+            objectName: "transferSend"
+            label: qsTr("Choose files")
+            symbol: "+"
+            enabled: Service.available
+            onClicked: pane.fileRequested()
         }
     }
     Text {
@@ -77,7 +45,7 @@ ColumnLayout {
     }
     Text {
         visible: Service.outgoingFiles.length > 0
-        text: qsTr("Waiting on phones: %1").arg(Service.outgoingFiles.length)
+        text: qsTr("Outgoing files (%1)").arg(Service.outgoingFiles.length)
         color: Theme.secondaryText
         font.pointSize: 9
     }
@@ -85,19 +53,35 @@ ColumnLayout {
         visible: Service.outgoingFiles.length > 0
         Layout.fillWidth: true
         Layout.preferredHeight: visible ? Math.min(Service.outgoingFiles.length * 62, 124) : 0
-        model: Service.outgoingFiles
+        model: SnapshotListModel {
+            keyRoles: ["deviceId", "id"]
+            items: Service.outgoingFiles
+        }
         clip: true
         delegate: RowLayout {
             id: outboundDelegate
             required property var modelData
             width: ListView.view.width
             height: 62
-            Text {
+            ColumnLayout {
                 Layout.fillWidth: true
-                text: String(outboundDelegate.modelData.fileName) + " · " + String(outboundDelegate.modelData.deviceName)
-                textFormat: Text.PlainText
-                color: Theme.text
-                elide: Text.ElideRight
+                spacing: 4
+                Text {
+                    Layout.fillWidth: true
+                    text: String(outboundDelegate.modelData.fileName) + " · " + String(outboundDelegate.modelData.deviceName)
+                    textFormat: Text.PlainText
+                    color: Theme.text
+                    elide: Text.ElideMiddle
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: outboundDelegate.modelData.sentBytes >= 0
+                        ? qsTr("%1 of %2 sent").arg(Theme.fileSize(outboundDelegate.modelData.sentBytes)).arg(Theme.fileSize(outboundDelegate.modelData.size))
+                        : qsTr("Waiting on phone · %1").arg(Theme.fileSize(outboundDelegate.modelData.size))
+                    color: Theme.secondaryText
+                    elide: Text.ElideRight
+                    font.pixelSize: 12
+                }
             }
             NavButton {
                 label: qsTr("Cancel")
@@ -132,7 +116,7 @@ ColumnLayout {
     }
     Text {
         visible: Service.transfers.length === 0
-        text: qsTr("No transfers yet. Choose files in the Android app or send one from here.")
+        text: qsTr("Drop files anywhere in LinkDeck or choose files to send.")
         color: Theme.mutedText
         wrapMode: Text.WordWrap
         Layout.fillWidth: true

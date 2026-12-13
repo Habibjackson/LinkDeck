@@ -1,5 +1,6 @@
 #include "ServiceClient.h"
 #include "../core/ContactMatching.h"
+#include "../core/OutgoingSource.h"
 
 #include <QCoreApplication>
 #include <QDBusConnection>
@@ -127,12 +128,22 @@ ServiceClient::ServiceClient(QObject *parent)
         m_pairingError = QStringLiteral("Invitation expired. Create a new one.");
         emit pairingChanged();
     });
+    // Refresh only the outgoing queue between full snapshots while files are pending.
+    auto *progress = new QTimer(this);
+    progress->setInterval(1000);
+    connect(progress, &QTimer::timeout, this, &ServiceClient::fetchOutgoingFiles);
+    connect(this, &ServiceClient::outgoingFilesChanged, progress, [this, progress]() {
+        if (!m_available || m_outgoingFiles.isEmpty())
+            progress->stop();
+        else if (!progress->isActive())
+            progress->start();
+    });
     m_timer.start(5000);
     refresh();
     refreshStartup();
 }
 
-ServiceClient::~ServiceClient() { saveCache(); }
+ServiceClient::~ServiceClient() { m_hash.cancel(); saveCache(); }
 
 void ServiceClient::restoreCache()
 {
@@ -410,83 +421,182 @@ void ServiceClient::fetchOutgoingFiles()
         const QVariantList items = decodedMaps(reply.value());
         if (!reply.isError() && m_outgoingFiles != items) {
             m_outgoingFiles = items;
+            if (items.isEmpty()) m_fileStatus.clear();
             emit outgoingFilesChanged();
         }
     });
 }
 
-void ServiceClient::chooseFile(const QString &deviceId)
+void ServiceClient::chooseFiles()
 {
-    if (!m_available || deviceId.isEmpty())
+    if (preparingFiles()) return;
+    const auto paths = QFileDialog::getOpenFileNames(nullptr, tr("Choose files to send"), {}, {},
+        nullptr, QFileDialog::DontResolveSymlinks);
+    QList<QUrl> urls;
+    for (const auto &path : paths) urls.append(QUrl::fromLocalFile(path));
+    if (!urls.isEmpty()) addFiles(urls);
+}
+
+void ServiceClient::addFiles(const QList<QUrl> &urls)
+{
+    if (preparingFiles()) return;
+    QSet<QString> seen;
+    for (const auto &item : std::as_const(m_selectedFiles))
+        seen.insert(item.toMap().value(QStringLiteral("path")).toString());
+    int skipped = 0;
+    int duplicates = 0;
+    bool full = false;
+    for (const auto &url : urls) {
+        if (m_selectedFiles.size() >= 20) {
+            full = true;
+            break;
+        }
+        if (!url.isLocalFile() || !url.host().isEmpty() || !QDir::isAbsolutePath(url.toLocalFile())) {
+            ++skipped;
+            continue;
+        }
+        const QFileInfo info(url.toLocalFile());
+        const QString name = info.fileName();
+        const QString path = info.canonicalFilePath();
+        if (path.isEmpty() || !info.isFile() || info.isSymLink() || !info.isReadable()
+            || info.size() < 0 || info.size() > 100000000000LL || name.toUtf8().size() > 240
+            || name.contains(QLatin1Char('\\')) || info.lastModified().toMSecsSinceEpoch() <= 0
+            || std::any_of(name.cbegin(), name.cend(), [](QChar ch) { return !ch.isPrint(); })) {
+            ++skipped;
+            continue;
+        }
+        if (seen.contains(path)) {
+            ++duplicates;
+            continue;
+        }
+        seen.insert(path);
+        m_selectedFiles.append(QVariantMap{{QStringLiteral("path"), path},
+            {QStringLiteral("name"), name}, {QStringLiteral("size"), info.size()},
+            {QStringLiteral("modifiedMs"), info.lastModified().toMSecsSinceEpoch()}});
+    }
+    QStringList notes;
+    if (skipped) notes << tr("Skipped %1 unsupported items. Choose readable local files up to 100 GB.").arg(skipped);
+    if (duplicates) notes << tr("Duplicates skipped: %1.").arg(duplicates);
+    if (full) notes << tr("Only the first 20 files were added.");
+    m_selectionMessage = notes.join(QLatin1Char(' '));
+    emit fileSelectionChanged();
+}
+
+void ServiceClient::resetFiles()
+{
+    if (preparingFiles()) return;
+    m_selectedFiles.clear();
+    m_selectionMessage.clear();
+    emit fileSelectionChanged();
+}
+
+void ServiceClient::removeFile(int index)
+{
+    if (preparingFiles() || index < 0 || index >= m_selectedFiles.size()) return;
+    m_selectedFiles.removeAt(index);
+    m_selectionMessage.clear();
+    emit fileSelectionChanged();
+}
+
+void ServiceClient::queueFiles(const QString &deviceId)
+{
+    if (preparingFiles() || m_selectedFiles.isEmpty() || deviceId.isEmpty() || !m_available)
         return;
-    const QString selected = QFileDialog::getOpenFileName(nullptr,
-        QStringLiteral("Choose a file to send to your phone"));
-    if (selected.isEmpty())
-        return;
-    m_fileStatus = QStringLiteral("Checking selected file…");
+    const auto matches = [&deviceId](const QVariant &entry) {
+        return entry.toMap().value(QStringLiteral("id")).toString() == deviceId;
+    };
+    if (std::none_of(m_deviceInfo.cbegin(), m_deviceInfo.cend(), matches)) return;
+    m_fileTarget = deviceId;
+    m_batchSize = int(m_selectedFiles.size());
+    m_stopFiles = false;
+    m_fileStatus.clear();
     emit outgoingFilesChanged();
-    auto *watcher = new QFutureWatcher<QVariantMap>(this);
-    connect(watcher, &QFutureWatcher<QVariantMap>::finished, this,
-        [this, watcher, deviceId]() {
-            const QVariantMap candidate = watcher->result();
-            watcher->deleteLater();
-            if (candidate.isEmpty()) {
-                m_fileStatus = QStringLiteral("The selected file changed or cannot be read");
-                emit outgoingFilesChanged();
-                return;
-            }
-            QDBusInterface service(QString::fromLatin1(ServiceName),
-                QString::fromLatin1(ObjectPath), QString::fromLatin1(ServiceName),
-                QDBusConnection::sessionBus());
-            auto *queued = new QDBusPendingCallWatcher(service.asyncCall(
-                QStringLiteral("QueueFile"), deviceId,
-                candidate.value(QStringLiteral("path")),
-                candidate.value(QStringLiteral("size")),
-                candidate.value(QStringLiteral("sha256")),
-                candidate.value(QStringLiteral("modifiedMs"))), this);
-            connect(queued, &QDBusPendingCallWatcher::finished, this,
-                [this, queued]() {
-                    QDBusPendingReply<QString> reply = *queued;
-                    queued->deleteLater();
-                    m_fileStatus = reply.isError() || reply.value().isEmpty()
-                        ? QStringLiteral("Could not queue the selected file")
-                        : QStringLiteral("File queued. Open LinkDeck on your phone to download it.");
-                    emit outgoingFilesChanged();
-                    fetchOutgoingFiles();
-                });
+    prepareNextFile();
+}
+
+void ServiceClient::stopPreparingFiles()
+{
+    if (!preparingFiles()) return;
+    m_stopFiles = true;
+    m_hash.cancel();
+}
+
+void ServiceClient::finishFileBatch(const QString &error)
+{
+    m_fileTarget.clear();
+    const int done = m_batchSize - int(m_selectedFiles.size());
+    m_selectionMessage = error.isEmpty() ? QString() : tr("%1 of %2 queued. %3").arg(done).arg(m_batchSize).arg(error);
+    if (done > 0) {
+        m_fileStatus = done == 1 ? tr("File queued. Open LinkDeck on your phone to save it.")
+            : tr("%1 files queued. Open LinkDeck on your phone to save them.").arg(done);
+        emit outgoingFilesChanged();
+    }
+    fetchOutgoingFiles();
+    fetchTransfers();
+    emit fileSelectionChanged();
+    if (m_selectedFiles.isEmpty()) emit filesQueued();
+}
+
+void ServiceClient::prepareNextFile()
+{
+    if (m_selectedFiles.isEmpty()) return finishFileBatch({});
+    if (m_stopFiles) return finishFileBatch(tr("Stopped. Review the remaining files."));
+    if (!m_available) return finishFileBatch(tr("Desktop service unavailable."));
+    const auto file = m_selectedFiles.first().toMap();
+    const QString path = file.value(QStringLiteral("path")).toString();
+    const auto size = file.value(QStringLiteral("size")).toLongLong();
+    const auto modified = file.value(QStringLiteral("modifiedMs")).toLongLong();
+    m_selectionMessage = tr("Checking file %1 of %2").arg(m_batchSize - m_selectedFiles.size() + 1).arg(m_batchSize);
+    m_fileProgress = 0;
+    emit fileProgressChanged();
+    emit fileSelectionChanged();
+    auto *watcher = new QFutureWatcher<QByteArray>(this);
+    connect(watcher, &QFutureWatcher<QByteArray>::progressValueChanged, this, [this](int progress) {
+        m_fileProgress = progress;
+        emit fileProgressChanged();
+    });
+    connect(watcher, &QFutureWatcher<QByteArray>::finished, this, [this, watcher, path, size, modified]() {
+        watcher->deleteLater();
+        if (m_stopFiles || !m_available) return prepareNextFile();
+        if (!watcher->future().resultCount())
+            return finishFileBatch(tr("The first file changed or cannot be read. Remove it and select it again."));
+        QDBusInterface service(QString::fromLatin1(ServiceName), QString::fromLatin1(ObjectPath),
+            QString::fromLatin1(ServiceName), QDBusConnection::sessionBus());
+        auto *queued = new QDBusPendingCallWatcher(service.asyncCall(QStringLiteral("QueueFile"),
+            m_fileTarget, path, size, QString::fromLatin1(watcher->result()), modified), this);
+        connect(queued, &QDBusPendingCallWatcher::finished, this, [this, queued]() {
+            QDBusPendingReply<QString> reply = *queued;
+            queued->deleteLater();
+            if (reply.isError() || reply.value().isEmpty())
+                return finishFileBatch(tr("Couldn’t queue the first file. Check the phone queue and try again."));
+            m_selectedFiles.removeFirst();
+            prepareNextFile();
         });
-    watcher->setFuture(QtConcurrent::run([selected]() -> QVariantMap {
-        const QFileInfo before(selected);
-        if (!before.isFile() || !before.isReadable() || before.size() < 0
-            || before.size() > 100000000000LL)
-            return {};
-        const QString path = before.canonicalFilePath();
-        QFile file(path);
-        if (!file.open(QIODevice::ReadOnly))
-            return {};
+    });
+    m_hash = QtConcurrent::run([path, size, modified](QPromise<QByteArray> &promise) {
+        promise.setProgressRange(0, 100);
+        const int fd = openUnchangedSource(path, size, modified);
+        if (fd < 0) return;
+        QFile source;
+        if (!source.open(fd, QIODevice::ReadOnly, QFileDevice::AutoCloseHandle)) {
+            ::close(fd);
+            return;
+        }
         QCryptographicHash hash(QCryptographicHash::Sha256);
         QByteArray buffer(1024 * 1024, Qt::Uninitialized);
-        while (true) {
-            const qint64 count = file.read(buffer.data(), buffer.size());
-            if (count < 0)
-                return {};
-            if (count == 0)
-                break;
+        qint64 read = 0;
+        while (read < size) {
+            if (promise.isCanceled()) return;
+            const auto count = source.read(buffer.data(), qMin<qint64>(buffer.size(), size - read));
+            if (count <= 0) return;
             hash.addData(QByteArrayView(buffer.constData(), count));
+            read += count;
+            promise.setProgressValue(int(100 * read / size));
         }
-        file.close();
-        const QFileInfo after(path);
-        if (!after.isFile() || after.isSymLink()
-            || after.size() != before.size()
-            || after.lastModified() != before.lastModified())
-            return {};
-        return QVariantMap{
-            {QStringLiteral("path"), path},
-            {QStringLiteral("size"), before.size()},
-            {QStringLiteral("sha256"), QString::fromLatin1(hash.result().toHex())},
-            {QStringLiteral("modifiedMs"), before.lastModified().toMSecsSinceEpoch()},
-        };
-    }));
+        if (source.size() == size && source.fileTime(QFileDevice::FileModificationTime).toMSecsSinceEpoch() == modified)
+            promise.addResult(hash.result().toHex());
+    });
+    watcher->setFuture(m_hash);
 }
 
 void ServiceClient::cancelOutgoingFile(const QString &deviceId, const QString &fileId)
