@@ -8,9 +8,15 @@ namespace {
 const QString IdentityKey = QStringLiteral("desktop.tls.identity.v1");
 }
 
-IdentityLoad loadOrCreateDesktopIdentity(ISecretStore &store)
+IdentityLoad loadOrCreateDesktopIdentity(ISecretStore &store, bool hasTrustedDevices)
 {
     const SecretRead stored = store.read(IdentityKey);
+    if (stored.error == SecretError::NotFound && hasTrustedDevices) {
+        return {{}, SecretError::NotFound, QStringLiteral(
+            "The desktop identity is missing from the keyring, but paired phones "
+            "still trust it. Unlock the keyring that holds it, or unpair every "
+            "phone to create a new identity and pair again."), false};
+    }
     if (stored.error == SecretError::NotFound) {
         QString error;
         const auto generated = generateDesktopIdentity(&error);

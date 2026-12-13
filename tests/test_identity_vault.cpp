@@ -30,6 +30,7 @@ private slots:
     void createsOnceAndPreservesPin();
     void blockedStoreDoesNotRotate();
     void corruptStoreDoesNotRotate();
+    void missingIdentityWithTrustedDevicesDoesNotRotate();
 };
 
 void IdentityVaultTest::createsOnceAndPreservesPin()
@@ -63,6 +64,25 @@ void IdentityVaultTest::corruptStoreDoesNotRotate()
     const IdentityLoad result = loadOrCreateDesktopIdentity(store);
     QVERIFY(!result.identity.has_value());
     QCOMPARE(store.writes, 0);
+}
+
+void IdentityVaultTest::missingIdentityWithTrustedDevicesDoesNotRotate()
+{
+    MemorySecretStore store;
+    const IdentityLoad refused = loadOrCreateDesktopIdentity(store, true);
+    QVERIFY(!refused.identity.has_value());
+    QCOMPARE(refused.error, SecretError::NotFound);
+    QVERIFY(!refused.detail.isEmpty());
+    QCOMPARE(store.writes, 0);
+
+    // Once the last phone is unpaired a new identity may be created, and an
+    // existing identity always loads whether or not devices are paired.
+    const IdentityLoad created = loadOrCreateDesktopIdentity(store, false);
+    QVERIFY(created.created);
+    const IdentityLoad loaded = loadOrCreateDesktopIdentity(store, true);
+    QVERIFY(loaded.identity.has_value());
+    QCOMPARE(loaded.identity->certificateSha256, created.identity->certificateSha256);
+    QCOMPARE(store.writes, 1);
 }
 
 QTEST_MAIN(IdentityVaultTest)

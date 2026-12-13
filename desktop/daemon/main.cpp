@@ -37,9 +37,14 @@ int main(int argc, char *argv[])
     }
     QTimer readinessRetry;
     readinessRetry.setInterval(30000);
-    const auto startNetwork = [&service, &network, &discovery, &readinessRetry]() {
+    const auto startNetwork = [&service, &network, &discovery, &readinessRetry, &repository]() {
         linkdeck::SecretServiceStore secrets;
-        const linkdeck::IdentityLoad identity = linkdeck::loadOrCreateDesktopIdentity(secrets);
+        const linkdeck::IdentityLoad identity = linkdeck::loadOrCreateDesktopIdentity(
+            secrets, !repository.devices().isEmpty());
+        if (!identity.identity)
+            QTextStream(stderr) << "Desktop identity unavailable: " << identity.detail << '\n';
+        else if (identity.created)
+            QTextStream(stderr) << "Created a new desktop identity\n";
         QString error;
         bool overrideOkay = false;
         const QByteArray portOverride = qgetenv("LINKDECK_LISTEN_PORT");
@@ -52,7 +57,8 @@ int main(int argc, char *argv[])
         service.setNetworkState(ready, ready
                 ? QStringLiteral("Ready for secure local pairing")
                 : identity.identity ? QStringLiteral("Cannot open secure network listener")
-                                    : QStringLiteral("Secure credential storage is unavailable or locked"));
+                : identity.error == linkdeck::SecretError::NotFound ? identity.detail
+                : QStringLiteral("Secure credential storage is unavailable or locked"));
         if (ready)
             readinessRetry.stop();
         else if (!readinessRetry.isActive())
