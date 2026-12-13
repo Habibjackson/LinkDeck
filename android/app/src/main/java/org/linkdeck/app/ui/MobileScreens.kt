@@ -71,7 +71,7 @@ internal class HomeScreen(context: Context, openConnection: () -> Unit,
     }
 }
 
-internal class TransferScreen(context: Context, share: ShareCard, files: DesktopFilesCard,
+internal class TransferScreen(context: Context, private val share: ShareCard, files: DesktopFilesCard,
     onTabChange: () -> Unit) {
     val content = AppStyle.verticalList(context)
     private val sending = share.card
@@ -117,6 +117,7 @@ internal class TransferScreen(context: Context, share: ShareCard, files: Desktop
     }
 
     fun show(receive: Boolean) {
+        if (receive) share.clipboard.stop()
         isReceiving = receive
         sending.visibility = if (receive) View.GONE else View.VISIBLE
         receiving.visibility = if (receive) View.VISIBLE else View.GONE

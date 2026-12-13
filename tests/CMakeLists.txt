@@ -61,6 +61,7 @@ if(DBUS_RUN_SESSION AND BUSCTL)
     set_tests_properties(service_client PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QPA_PLATFORMTHEME=generic")
 
     qt_add_executable(test_ui_layout test_ui_layout.cpp
+        ${PROJECT_SOURCE_DIR}/desktop/app/LiveClipboard.cpp
         ${PROJECT_SOURCE_DIR}/desktop/app/TrayController.cpp
         ${PROJECT_SOURCE_DIR}/desktop/app/ServiceClient.cpp
         ${PROJECT_SOURCE_DIR}/desktop/app/DeviceListModel.cpp

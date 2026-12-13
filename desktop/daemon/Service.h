@@ -27,6 +27,8 @@ public slots:
     QString InvokeNotificationAction(const QString &deviceId, const QString &sourceKey, const QString &actionId, const QString &text);
     QVariantMap PhotoFile(const QString &deviceId, const QString &assetId) const;
     QString ControlPhone(const QString &deviceId, const QString &action, const QString &value);
+    QVariantMap ClipboardExchange(const QString &deviceId, const QString &token,
+        const QString &action, const QString &text);
     QVariantList SharedItems() const;
     bool ClearSharedItems();
     QString QueueShare(const QString &deviceId, const QString &text);

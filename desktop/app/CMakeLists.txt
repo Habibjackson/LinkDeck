@@ -1,7 +1,7 @@
 find_path(QRENCODE_INCLUDE_DIR qrencode.h REQUIRED)
 find_library(QRENCODE_LIBRARY qrencode REQUIRED)
 
-qt_add_executable(linkdeck main.cpp TrayController.cpp ServiceClient.cpp DeviceListModel.cpp PairingQr.cpp
+qt_add_executable(linkdeck main.cpp LiveClipboard.cpp TrayController.cpp ServiceClient.cpp DeviceListModel.cpp PairingQr.cpp
     CommunicationController.cpp CommunicationFormat.cpp SnapshotListModel.cpp)
 target_include_directories(linkdeck PRIVATE "${QRENCODE_INCLUDE_DIR}")
 target_link_libraries(linkdeck PRIVATE Qt6::Concurrent Qt6::Core Qt6::DBus Qt6::Qml Qt6::Quick Qt6::Widgets
@@ -11,12 +11,13 @@ set_source_files_properties(qml/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 qt_add_qml_module(linkdeck
     URI LinkDeck
     VERSION 1.0
-    SOURCES PairingQr.h CommunicationController.h SnapshotListModel.h
+    SOURCES LiveClipboard.h PairingQr.h CommunicationController.h SnapshotListModel.h
     QML_FILES
         qml/Main.qml
         qml/HomePane.qml
         qml/ConnectionDialog.qml
         qml/ShareDialog.qml
+        qml/ClipboardPane.qml
         qml/PhoneSidebar.qml
         qml/AppHeader.qml
         qml/ContextListPane.qml

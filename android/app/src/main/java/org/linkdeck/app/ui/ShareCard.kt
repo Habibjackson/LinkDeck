@@ -25,6 +25,7 @@ import org.linkdeck.app.pairing.TrustedDesktop
 internal class ShareCard(private val host: ScreenHost) {
     private val context = host.activity
     val card = AppStyle.verticalList(context)
+    val clipboard = ClipboardCard(host)
     private val textCard = AppStyle.card(context, "Text or link")
     private val fileCard = AppStyle.card(context, context.getString(R.string.files_to_pc))
     val receivedCard: LinearLayout = AppStyle.card(context, "Text and links from PC")
@@ -44,9 +45,18 @@ internal class ShareCard(private val host: ScreenHost) {
             if (interrupted) R.string.files_share_again else R.string.files_share_help)))
         fileCard.addView(transferRows)
         card.addView(textCard)
-        card.addView(fileCard, if (interrupted) 0 else 1)
+        card.addView(clipboard.view)
+        card.addView(fileCard, if (interrupted) 0 else 2)
         textCard.addView(sharedText, ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT)
+        textCard.addView(Button(context).apply {
+            text = "Paste into draft"
+            setOnClickListener {
+                sharedText.requestFocus()
+                if (!sharedText.onTextContextMenuItem(android.R.id.pasteAsPlainText))
+                    host.showStatus("Copy some text first")
+            }
+        })
         textCard.addView(Button(context).apply {
             text = context.getString(R.string.files_send_text)
             tag = AppStyle.PRIMARY_ACTION_TAG

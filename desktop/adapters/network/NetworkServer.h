@@ -41,6 +41,8 @@ public:
     QVariantMap pendingPairing() const;
     bool approvePairing(const QString &requestId);
     void rejectPairing(const QString &requestId);
+    QVariantMap clipboardExchange(const QString &deviceId, const QString &token,
+        const QString &action, const QString &text);
     void disconnectDevice(const QString &deviceId);
     QVariantList transfers() const;
     bool approveTransfer(const QString &transferId, const QString &destinationDirectory);
@@ -89,6 +91,7 @@ private:
         protocol::FrameDecoder decoder;
         QString fingerprint;
         QString deviceId;
+        QString clipboardToken;
         bool authenticated = false;
         bool helloReceived = false;
         qint64 lastActivity = 0;
@@ -169,6 +172,7 @@ private:
     void failVerifiedTransfer(Session &session, const QString &code);
 
     // Text and link sharing (NetworkServerShare.cpp)
+    void handleClipboard(QSslSocket *socket, Session &session, const protocol::Envelope &frame);
     void handleShareText(QSslSocket *socket, Session &session, const protocol::Envelope &frame);
     void handleOutgoingShareList(QSslSocket *socket, Session &session, const protocol::Envelope &frame);
     void handleOutgoingShareAck(QSslSocket *socket, Session &session, const protocol::Envelope &frame);
@@ -190,6 +194,15 @@ private:
     QSslServer m_server;
     QHash<QSslSocket *, Session> m_sessions;
     QElapsedTimer m_clock;
+    struct ClipboardSession {
+        QString deviceId, token;
+        QSslSocket *phone = nullptr;
+        QString toDesktop, toPhone;
+        QDeadlineTimer desktopLease, phoneLease, expiry;
+        bool expired() const {
+            return expiry.hasExpired() || desktopLease.hasExpired() || (phone && phoneLease.hasExpired());
+        }
+    } m_clipboard;
     QTimer m_presenceTimer;
     QHash<QString, PhoneCommand> m_phoneCommands;
     QHash<QString, QString> m_phoneControlErrors;

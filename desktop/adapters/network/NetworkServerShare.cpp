@@ -5,8 +5,66 @@
 #include <QJsonObject>
 #include <QSslSocket>
 #include <QUrl>
+#include <utility>
 
 namespace linkdeck {
+
+// Live clipboard data never enters the persistent text-sharing queues.
+QVariantMap NetworkServer::clipboardExchange(const QString &deviceId, const QString &token,
+    const QString &action, const QString &text)
+{
+    if (token.isEmpty() || token.size() > 64 || deviceId.isEmpty() || text.toUtf8().size() > 16384)
+        return {};
+    if (action == QLatin1String("start")) {
+        bool paired = false;
+        for (const auto &device : m_repository->devices())
+            if (device.id == deviceId) paired = true;
+        if (!paired || !text.isEmpty()) return {};
+        m_clipboard = {};
+        m_clipboard.deviceId = deviceId;
+        m_clipboard.token = token;
+        m_clipboard.expiry.setRemainingTime(300000);
+    } else {
+        if (m_clipboard.token != token || m_clipboard.deviceId != deviceId) return {};
+        if (action == QLatin1String("stop") || m_clipboard.expired()) {
+            m_clipboard = {};
+            return {};
+        }
+        if (action != QLatin1String("poll")) return {};
+    }
+    m_clipboard.desktopLease.setRemainingTime(6000);
+    if (m_clipboard.phone && !text.isEmpty()) {
+        m_clipboard.toDesktop.clear();
+        m_clipboard.toPhone = text;
+    }
+    return {{QStringLiteral("active"), true}, {QStringLiteral("connected"), m_clipboard.phone != nullptr},
+        {QStringLiteral("text"), std::exchange(m_clipboard.toDesktop, QString())}};
+}
+
+void NetworkServer::handleClipboard(QSslSocket *socket, Session &session, const protocol::Envelope &frame)
+{
+    if (!session.capabilities.contains(QStringLiteral("clipboard.exchange"))
+        || m_clipboard.deviceId != session.deviceId || m_clipboard.expired()
+        || (!session.clipboardToken.isEmpty() && session.clipboardToken != m_clipboard.token)
+        || (m_clipboard.phone && m_clipboard.phone != socket)) {
+        sendError(socket, frame.id, QStringLiteral("PERMISSION_DENIED"), QStringLiteral("Clipboard sync is off"));
+        return;
+    }
+    const auto value = frame.body.value(QStringLiteral("text"));
+    if (!value.isUndefined() && (!m_clipboard.phone || !value.isString()
+            || value.toString().isEmpty() || value.toString().toUtf8().size() > 16384)) {
+        sendError(socket, frame.id, QStringLiteral("INVALID_REQUEST"), QStringLiteral("Invalid clipboard update"));
+        return;
+    }
+    session.clipboardToken = m_clipboard.token;
+    m_clipboard.phone = socket;
+    m_clipboard.phoneLease.setRemainingTime(6000);
+    if (!value.isUndefined()) {
+        m_clipboard.toPhone.clear();
+        m_clipboard.toDesktop = value.toString();
+    }
+    respond(socket, frame.id, {{QStringLiteral("text"), std::exchange(m_clipboard.toPhone, QString())}});
+}
 
 void NetworkServer::handleShareText(QSslSocket *socket, Session &session,
     const protocol::Envelope &frame)

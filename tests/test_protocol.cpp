@@ -85,7 +85,7 @@ void ProtocolTest::decodesMultipleFramesFromOneRead()
 void ProtocolTest::sharedFixtures()
 {
     for (const QString &fileName : {QStringLiteral("hello-v1.json"),
-             QStringLiteral("event-v1.json")}) {
+             QStringLiteral("event-v1.json"), QStringLiteral("clipboard-v1.json")}) {
         QFile file(QStringLiteral(LINKDECK_FIXTURE_DIR) + QLatin1Char('/') + fileName);
         QVERIFY(file.open(QIODevice::ReadOnly));
         const DecodeResult decoded = decodePayload(file.readAll());

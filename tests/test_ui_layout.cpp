@@ -1,4 +1,5 @@
 #include "ServiceClient.h"
+#include "LiveClipboard.h"
 #include "TrayController.h"
 #include "CommunicationController.h"
 #include "PairingQr.h"
@@ -29,6 +30,9 @@ public:
     QVariantList contacts, media, notifications, calls, transfers;
     QString shareTarget, shareText;
     QVariantList queuedFiles;
+    QString clipboardToken, incomingClip;
+    QStringList sentClips;
+    int clipPolls = 0;
     bool rejectShare = true;
     QString ringTarget, ringValue, syncTarget;
     QVariantMap mutedApps;
@@ -43,6 +47,21 @@ public:
     int invitations = 0;
     QVariantMap state{{"controlsReady", true}, {"battery", 83}, {"sound", "normal"}, {"mediaEnabled", true}};
 public slots:
+    QVariantMap ClipboardExchange(const QString &id, const QString &token,
+                                   const QString &action, const QString &text) {
+        if (id != "phone") return {};
+        if (action == "start") clipboardToken = token;
+        if (token != clipboardToken) return {};
+        if (action == "stop") {
+            clipboardToken.clear();
+            return {};
+        }
+        ++clipPolls;
+        if (!text.isEmpty()) sentClips.append(text);
+        const auto clip = incomingClip;
+        incomingClip.clear();
+        return {{"active", true}, {"connected", true}, {"text", clip}};
+    }
     QVariantMap Status() { return {{"state", "ready"}, {"deviceCount", hasPhone ? 1 : 0},
         {"port", networkIssue.isEmpty() ? 4321 : 0}, {"networkIssue", networkIssue}, {"mutedNotificationApps", mutedApps}}; }
     QVariantList Devices() {
@@ -170,6 +189,7 @@ private slots:
         auto bus = QDBusConnection::sessionBus();
         QVERIFY(bus.registerObject("/org/linkdeck/Service1", &service, QDBusConnection::ExportAllSlots));
         QVERIFY(bus.registerService("org.linkdeck.Service1"));
+        qmlRegisterTypesAndRevisions<LiveClipboard>("LinkDeck", 1);
         qmlRegisterTypesAndRevisions<ServiceClient>("LinkDeck", 1);
         qmlRegisterTypesAndRevisions<CommunicationController>("LinkDeck", 1);
         qmlRegisterTypesAndRevisions<PairingQr>("LinkDeck", 1);
@@ -329,6 +349,47 @@ private slots:
         if (pageId == 8) { auto *input = item("messageInput"); QVERIFY(input && input->isVisible()); QVERIFY(bounds.contains(rect(input))); QVERIFY(input->height() >= 64); }
         if (width == 640 || width == 1280) shot(QString("%1x%2-page%3").arg(width).arg(height).arg(pageId));
     }
+    void clipboardSyncIsExplicitAndTemporary() {
+        page(2, 640, 520);
+        auto *clipboard = QApplication::clipboard();
+        clipboard->setText("prior");
+        QTest::keyClick(window, Qt::Key_V, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_VERIFY(item("clipboardToggle") && item("clipboardToggle")->isVisible());
+        shot("clipboard-start");
+        QVERIFY(QMetaObject::invokeMethod(item("pasteToDraft"), "clicked"));
+        auto *draft = item("shareDraft");
+        QTRY_COMPARE(draft->property("text").toString(), "prior");
+        draft->setProperty("text", "");
+        QVERIFY(QMetaObject::invokeMethod(item("openClipboard"), "clicked"));
+        QTRY_VERIFY(item("clipboardToggle")->isEnabled());
+        QVERIFY(QMetaObject::invokeMethod(item("clipboardToggle"), "clicked"));
+        QTRY_VERIFY(item("clipboardState")->property("text").toString().contains("Syncing"));
+        auto *history = item("clipboardHistory");
+        auto *secret = new QMimeData;
+        secret->setText("private");
+        secret->setData("application/x-kde-passwordManagerHint", "secret");
+        clipboard->setMimeData(secret);
+        clipboard->setText(QString(8193, QChar(0xe9)));
+        QCOMPARE(history->property("count").toInt(), 0);
+        QVERIFY(service.sentClips.isEmpty());
+        clipboard->setText("New desktop copy");
+        QTRY_COMPARE(service.sentClips, QStringList{"New desktop copy"});
+        service.incomingClip = "New Android copy";
+        QTRY_COMPARE(clipboard->text(), "New Android copy");
+        QTRY_COMPARE(history->property("count").toInt(), 2);
+        const int polls = service.clipPolls;
+        QTRY_VERIFY(service.clipPolls > polls);
+        QCOMPARE(service.sentClips.size(), 1);
+        shot("clipboard-live");
+        QVERIFY(QMetaObject::invokeMethod(item("clearClipboardHistory"), "clicked"));
+        QCOMPARE(history->property("count").toInt(), 0);
+        clipboard->setText("Temporary");
+        QTRY_COMPARE(history->property("count").toInt(), 1);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(service.clipboardToken.isEmpty());
+        QCOMPARE(history->property("count").toInt(), 0);
+        QCOMPARE(clipboard->text(), "Temporary");
+    }
     void textSharingPreservesFailedDraftAndCopiesOnRequest() {
         page(2, 640, 520);
         auto *open = item("openShares");
@@ -356,7 +417,8 @@ private slots:
         QVERIFY(!queued.takeFirst().first().toBool());
         QCOMPARE(draft->property("text").toString(), link);
         service.rejectShare = false;
-        QVERIFY(QMetaObject::invokeMethod(send, "clicked"));
+        draft->forceActiveFocus();
+        QTest::keyClick(window, Qt::Key_Return, Qt::ControlModifier);
         QTRY_COMPARE(queued.size(), 1);
         QVERIFY(queued.takeFirst().first().toBool());
         QCOMPARE(service.shareTarget, QStringLiteral("phone"));

@@ -38,6 +38,22 @@ or clear received history or pending shares across all phones. On Android,
 open **Transfers → Receive → Check for text and links**.
 Desktop-to-phone text waits in a per-device queue until the phone app fetches
 it and the user taps Copy. Phone-to-desktop text arrives immediately.
+
+For a one-time paste, open **Text and links → Clipboard** in LinkDeck
+(**Ctrl+Shift+V**) and choose **Paste into draft**. Review the draft before
+sending with **Ctrl+Enter**. Android has the same paste option in **Transfers → Send**.
+
+For live sharing, select a paired phone, click **Sync for 5 min**, then choose
+**Start clipboard sync** on Android under **Transfers → Send**. Keep that
+screen focused. Android restricts background clipboard access, so use the
+draft's text selection to copy while syncing. Only new plain text up to
+16 KiB is shared. Rapid copies can replace an earlier pending copy.
+Avoid passwords and codes since apps may omit sensitivity flags.
+The desktop keeps the ten most recent distinct copies in memory. Stop sync,
+close the panel or leave the Android screen to end the session and clear
+LinkDeck's live history. This leaves system clipboards and any external
+clipboard history intact.
+
 The phone can discard incomplete private downloads without touching verified
 files awaiting acknowledgement. Hover or keyboard-focus a recent-call or contact
 row to dial directly or compose an SMS in the main pane. A floating, always-on-top

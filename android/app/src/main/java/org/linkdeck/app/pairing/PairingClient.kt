@@ -383,6 +383,18 @@ class PairingClient {
     }
 
 
+    fun exchangeClipboard(socket: SSLSocket, text: String?): String {
+        require(serverCapabilities[socket]?.contains("clipboard.exchange") == true)
+        val body = JSONObject()
+        if (text != null) {
+            require(text.isNotBlank() && text.toByteArray().size <= 16384)
+            body.put("text", text)
+        }
+        val received = request(socket, "clipboard.exchange", body).body.getString("text")
+        require(received.toByteArray().size <= 16384)
+        return received
+    }
+
     fun fetchDesktopShares(desktop: TrustedDesktop): List<DesktopShare> {
         return openSession(desktop).use { socket ->
             val items = request(socket, "share.outgoing.list", JSONObject())
@@ -716,7 +728,7 @@ class PairingClient {
         send(socket, EnvelopeCodec.Envelope(
             kind = "hello", id = UUID.randomUUID().toString(),
             body = JSONObject().put("deviceId", deviceId)
-                .put("capabilities", JSONArray().put("share.text")
+                .put("capabilities", JSONArray().put("share.text").put("clipboard.exchange")
                     .put("notifications.forward").put("transfer.send")
                     .put("share.receive").put("transfer.receive")
                     .put("media.selected").put("media.preview")

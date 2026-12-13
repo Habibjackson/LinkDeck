@@ -35,7 +35,7 @@ class EnvelopeCodecTest {
     }
 
     @Test fun decodesSharedFixtures() {
-        for (name in listOf("hello-v1.json", "event-v1.json")) {
+        for (name in listOf("hello-v1.json", "event-v1.json", "clipboard-v1.json")) {
             val resource = requireNotNull(javaClass.classLoader?.getResourceAsStream(name))
             val decoded = EnvelopeCodec.decode(resource.use { it.readBytes() })
             assertEquals(1, decoded.major)

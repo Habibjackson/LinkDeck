@@ -41,6 +41,7 @@ NetworkServer::NetworkServer(DeviceRepository *repository, QObject *parent,
 {
     m_clock.start();
     connect(&m_presenceTimer, &QTimer::timeout, this, [this]() {
+        if (!m_clipboard.token.isEmpty() && m_clipboard.expired()) m_clipboard = {};
         for (QSslSocket *socket : m_sessions.keys()) {
             const auto session = m_sessions.value(socket);
             if (socket != m_pendingSocket && m_clock.elapsed() - session.lastActivity > 65000
@@ -346,6 +347,7 @@ void NetworkServer::rejectPairing(const QString &requestId)
 
 void NetworkServer::disconnectDevice(const QString &deviceId)
 {
+    if (m_clipboard.deviceId == deviceId) m_clipboard = {};
     QList<QSslSocket *> matches;
     for (auto it = m_sessions.begin(); it != m_sessions.end(); ++it) {
         if (it.value().deviceId == deviceId)
@@ -667,6 +669,7 @@ void NetworkServer::onConnectionAvailable()
         connect(socket, &QSslSocket::bytesWritten, this,
             [this, socket](qint64) { pumpOutgoingFile(socket); });
         connect(socket, &QSslSocket::disconnected, this, [this, socket]() {
+            if (m_clipboard.phone == socket) m_clipboard = {};
             const Session closed = m_sessions.value(socket);
             const QString deviceId = closed.deviceId;
             const QString transferId = closed.transferOffer.id;
@@ -818,6 +821,7 @@ NetworkServer::RequestHandler NetworkServer::requestHandler(const QString &opera
         {QStringLiteral("transfer.outgoing.ack"), &NetworkServer::handleOutgoingFileAck},
         {QStringLiteral("transfer.offer"), &NetworkServer::handleTransferOffer},
         {QStringLiteral("transfer.finish"), &NetworkServer::handleTransferFinish},
+        {QStringLiteral("clipboard.exchange"), &NetworkServer::handleClipboard},
         {QStringLiteral("share.text"), &NetworkServer::handleShareText},
         {QStringLiteral("share.outgoing.list"), &NetworkServer::handleOutgoingShareList},
         {QStringLiteral("share.outgoing.ack"), &NetworkServer::handleOutgoingShareAck},
@@ -938,7 +942,7 @@ void NetworkServer::handleHello(QSslSocket *socket, Session &session,
     hello.body = {{QStringLiteral("deviceId"), session.deviceId},
         {QStringLiteral("capabilities"), QJsonArray{
             QStringLiteral("phone.controls"), QStringLiteral("phone.sync"),
-            QStringLiteral("notifications.actions"), QStringLiteral("share.text"),
+            QStringLiteral("clipboard.exchange"), QStringLiteral("notifications.actions"), QStringLiteral("share.text"),
             QStringLiteral("share.receive"), QStringLiteral("notifications.forward"),
             QStringLiteral("transfer.receive"), QStringLiteral("media.selected"),
             QStringLiteral("media.preview"), QStringLiteral("people.contacts"),

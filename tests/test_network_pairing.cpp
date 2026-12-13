@@ -113,7 +113,7 @@ void NetworkPairingTest::pairsOnlyAfterDesktopApprovalAndRevokes()
     hello.body = {{QStringLiteral("deviceId"), deviceId},
         {QStringLiteral("capabilities"),
             QJsonArray{QStringLiteral("notifications.forward"),
-                QStringLiteral("transfer.send"), QStringLiteral("share.receive"),
+                QStringLiteral("transfer.send"), QStringLiteral("share.receive"), QStringLiteral("clipboard.exchange"),
                 QStringLiteral("people.contacts"), QStringLiteral("people.calls")}}};
     client.write(protocol::encodeFrame(hello));
     QTRY_VERIFY_WITH_TIMEOUT(client.bytesAvailable() > 0, 3000);
@@ -219,6 +219,38 @@ void NetworkPairingTest::pairsOnlyAfterDesktopApprovalAndRevokes()
     QCOMPARE(repository.recentPhoneCalls().size(), 1);
     QCOMPARE(repository.recentPhoneCalls().first().type,
         QStringLiteral("missed"));
+
+    auto exchangeClip = [&](QJsonObject body, const QString &kind) {
+        protocol::Envelope clip;
+        clip.kind = "request";
+        clip.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        clip.operation = "clipboard.exchange";
+        clip.body = body;
+        client.write(protocol::encodeFrame(clip));
+        QTRY_VERIFY_WITH_TIMEOUT(client.bytesAvailable() > 0, 3000);
+        received.clear();
+        QVERIFY(decoder.feed(client.readAll(), &received, &error));
+        QCOMPARE(received.size(), 1);
+        QCOMPARE(received.front().kind, kind);
+        QCOMPARE(received.front().requestId, clip.id);
+    };
+    exchangeClip({}, "error");
+    QVERIFY(server.clipboardExchange("unknown", "session", "start", {}).isEmpty());
+    QVERIFY(server.clipboardExchange(deviceId, "session", "start", {}).value("active").toBool());
+    exchangeClip({{"text", "before consent"}}, "error");
+    exchangeClip({}, "response");
+    QVERIFY(server.clipboardExchange(deviceId, "session", "poll", "from PC").value("connected").toBool());
+    exchangeClip({}, "response");
+    QCOMPARE(received.first().body.value("text").toString(), "from PC");
+    exchangeClip({{"text", QString(8193, QChar(0xe9))}}, "error");
+    exchangeClip({{"text", "from phone"}}, "response");
+    QCOMPARE(server.clipboardExchange(deviceId, "session", "poll", {}).value("text").toString(), "from phone");
+    QVERIFY(server.clipboardExchange(deviceId, "session", "poll", {}).value("text").toString().isEmpty());
+    QVERIFY(repository.sharedItems().isEmpty());
+    server.clipboardExchange(deviceId, "session", "stop", {});
+    server.clipboardExchange(deviceId, "next", "start", {});
+    exchangeClip({}, "error"); // The previous connection cannot silently rejoin.
+    server.clipboardExchange(deviceId, "next", "stop", {});
 
     protocol::Envelope share;
     share.kind = QStringLiteral("request");

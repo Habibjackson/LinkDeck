@@ -135,6 +135,7 @@ class MainActivity : Activity(), ScreenHost {
         val target = if (pairingOnly) MobilePage.PAIRING else destination
         if (pairingOnly) backStack.clear()
         if (page != target) {
+            shareCard.clipboard.stop()
             currentFocus?.clearFocus()
             getSystemService(InputMethodManager::class.java)
                 .hideSoftInputFromWindow(layout.root.windowToken, 0)
@@ -232,6 +233,16 @@ class MainActivity : Activity(), ScreenHost {
         } catch (_: RuntimeException) {
             showStatus("Could not open the camera. Enter the pairing code shown on your PC.")
         }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus && ::shareCard.isInitialized) shareCard.clipboard.stop()
+    }
+
+    override fun onPause() {
+        shareCard.clipboard.stop()
+        super.onPause()
     }
 
     override fun onResume() {

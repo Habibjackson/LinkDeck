@@ -152,6 +152,12 @@ QString Service::ControlPhone(const QString &deviceId, const QString &action, co
     return m_network->queuePhoneControl(deviceId, action, value);
 }
 
+QVariantMap Service::ClipboardExchange(const QString &deviceId, const QString &token,
+    const QString &action, const QString &text)
+{
+    return m_network->clipboardExchange(deviceId, token, action, text);
+}
+
 QVariantList Service::SharedItems() const
 {
     QVariantList result;

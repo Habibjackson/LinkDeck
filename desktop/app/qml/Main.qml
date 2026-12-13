@@ -21,6 +21,18 @@ Window {
         notices: root.visibleNotifications
     }
     ShareDialog { id: shareDialog }
+    onVisibleChanged: if (!visible && shareDialog.clipboardMode) shareDialog.close()
+    Shortcut {
+        sequence: "Ctrl+Shift+V"
+        enabled: !root.needsPairing && !root.pairingOpen && !fileDialog.visible && !diagnostics.visible
+            && !notificationCenter.visible && root.pendingRevokeId === "" && !shareDialog.sending
+        onActivated: {
+            phoneDrawer.close();
+            contactsDrawer.close();
+            shareDialog.clipboardMode = true;
+            shareDialog.open();
+        }
+    }
     FileSendDialog {
         id: fileDialog
         onQueued: root.page = 2
