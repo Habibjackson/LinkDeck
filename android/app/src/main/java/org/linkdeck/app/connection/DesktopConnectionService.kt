@@ -37,6 +37,7 @@ import javax.net.ssl.SSLSocket
 /** User-visible connected-device service. The OS may still stop it on some phones. */
 class DesktopConnectionService : Service() {
     private val running = AtomicBoolean(false)
+    private val fileAlerts by lazy { IncomingFileAlerts(this) }
     private val phoneControls by lazy { PhoneControls(this) }
     private val worker = Executors.newSingleThreadExecutor()
     private val importWorker = Executors.newSingleThreadExecutor()
@@ -152,6 +153,8 @@ class DesktopConnectionService : Service() {
                         client.sendNotificationSnapshot(connected, it)
                     }
                     schedulePhoneDataSync(activeDesktop)
+                    val canReceiveFiles = client.supportsDesktopFiles(connected)
+                    var nextFileCheck = 0L
                     var lastImportPoll = 0L
                     var lastControlPoll = 0L
                     var lastDataSync = SystemClock.elapsedRealtime()
@@ -166,6 +169,15 @@ class DesktopConnectionService : Service() {
                             else -> client.sendNotificationEvent(connected, event)
                         }
                         val now = SystemClock.elapsedRealtime()
+                        if (canReceiveFiles && now >= nextFileCheck) {
+                            nextFileCheck = now + 10_000
+                            if (fileAlerts.enabled()) {
+                                val files = client.fetchDesktopFiles(connected)
+                                if (running.get() && reconnectRequests.get() == reconnectRequest
+                                    && store.current() == activeDesktop)
+                                    fileAlerts.update(activeDesktop.deviceId, files)
+                            }
+                        }
                         if (now - lastControlPoll >= 20_000) {
                             client.ping(connected)
                             lastControlPoll = now
@@ -481,6 +493,7 @@ class DesktopConnectionService : Service() {
         changesHandler.removeCallbacksAndMessages(null)
         contentResolver.unregisterContentObserver(changes)
         running.set(false)
+        fileAlerts.stop()
         connectionGeneration.incrementAndGet()
         closeInBackground(socket, controlSocket)
         controlWorker.shutdownNow()

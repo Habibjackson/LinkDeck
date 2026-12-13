@@ -1,0 +1,44 @@
+<resources>
+    <string name="files_title">Files from PC</string>
+    <string name="files_check">Check for files from your paired PC.</string>
+    <string name="files_refresh">Refresh</string>
+    <string name="files_manage">Manage file alerts</string>
+    <string name="files_folder">Choose save folder</string>
+    <string name="files_default">Restore default folder</string>
+    <string name="files_discard">Discard incomplete phone downloads</string>
+    <string name="files_settings">Download settings</string>
+    <string name="files_collapse">Hide download settings</string>
+    <string name="files_custom">Saves to your selected folder</string>
+    <string name="files_downloads">Saves to Downloads/LinkDeck</string>
+    <string name="files_keep">Turn on Keep connected in Connection settings for file alerts.</string>
+    <string name="files_enabled">File alerts are on. You choose what to save.</string>
+    <string name="files_offer">Get notified when your PC sends a file. Nothing saves automatically.</string>
+    <string name="files_enable">Enable file alerts</string>
+    <string name="files_permission">Notification settings</string>
+    <string name="files_denied">Alerts are off. You can still refresh files here.</string>
+    <string name="files_checking">Checking your PC…</string>
+    <string name="files_changed">Connection changed. Refresh to check again.</string>
+    <string name="files_offline">Can’t reach your PC. Check the connection and refresh.</string>
+    <string name="files_none">No files waiting</string>
+    <string name="files_confirm">Confirm saved file</string>
+    <string name="files_save">Save file</string>
+    <string name="files_confirming">Confirming…</string>
+    <string name="files_saving">Saving…</string>
+    <string name="files_verify">Verifying file…</string>
+    <string name="files_reconnect">Saved on phone. Reconnect to confirm with your PC.</string>
+    <string name="files_retry_confirm">Retry confirmation</string>
+    <string name="files_failed">Download failed</string>
+    <string name="files_retry">Retry save</string>
+    <string name="files_saved">Saved as %1$s</string>
+    <string name="files_progress">%1$s of %2$s</string>
+    <string name="files_description">When files are ready to review and save</string>
+    <string name="files_review">%1$s · Tap to review and save</string>
+    <plurals name="files_waiting">
+        <item quantity="one">%d file from your PC</item>
+        <item quantity="other">%d files from your PC</item>
+    </plurals>
+    <plurals name="files_ready">
+        <item quantity="one">File ready from your PC</item>
+        <item quantity="other">%d files ready from your PC</item>
+    </plurals>
+</resources>

@@ -14,6 +14,7 @@ import android.window.OnBackInvokedDispatcher
 import com.journeyapps.barcodescanner.ScanIntentResult
 import com.journeyapps.barcodescanner.ScanOptions
 import org.linkdeck.app.connection.DesktopConnectionService
+import org.linkdeck.app.connection.IncomingFileAlerts
 import org.linkdeck.app.pairing.PairingCode
 import org.linkdeck.app.pairing.PhoneMediaLibrary
 import org.linkdeck.app.pairing.PhonePeople
@@ -88,6 +89,7 @@ class MainActivity : Activity(), ScreenHost {
         transfers = TransferScreen(this, shareCard, desktopFilesCard) {
             layout.showStatus("")
             layout.scrollToTop(MobilePage.TRANSFERS)
+            if (transfers.isReceiving) desktopFilesCard.refresh()
         }
 
         AppStyle.styleTree(shareCard.card)
@@ -111,6 +113,7 @@ class MainActivity : Activity(), ScreenHost {
         showPage(savedInstanceState?.getString("page")?.let(MobilePage::valueOf) ?: MobilePage.HOME)
         if (savedInstanceState == null || page == MobilePage.PAIRING) readPairingLink(intent)
         readSharedIntent(intent, open = savedInstanceState == null)
+        if (savedInstanceState == null) reviewIncomingFiles(intent)
     }
 
     private fun registerDetails(page: MobilePage, vararg cards: LinearLayout) {
@@ -140,11 +143,13 @@ class MainActivity : Activity(), ScreenHost {
         page = target
         if (page == MobilePage.NOTIFICATIONS) notificationsCard.refresh()
         if (page == MobilePage.CONNECTION) connectionSettings.update()
+        if (target == MobilePage.TRANSFERS && transfers.isReceiving) desktopFilesCard.refresh()
         layout.show(page, activeTab = backStack.firstOrNull()?.tab ?: page.tab, pairingOnly = pairingOnly)
         if (Build.VERSION.SDK_INT >= 33) updateBackCallback()
     }
 
     private fun openTransfers(receiving: Boolean) {
+        if (page == MobilePage.TRANSFERS && receiving) desktopFilesCard.refresh()
         transfers.show(receiving)
         navigate(MobilePage.TRANSFERS)
         layout.showStatus("")
@@ -187,6 +192,12 @@ class MainActivity : Activity(), ScreenHost {
         setIntent(intent)
         readPairingLink(intent)
         readSharedIntent(intent)
+        reviewIncomingFiles(intent)
+    }
+
+    private fun reviewIncomingFiles(intent: Intent) {
+        if (intent.action == IncomingFileAlerts.REVIEW_FILES && trustedStore.current() != null)
+            openTransfers(true)
     }
 
     @Deprecated("Android Activity result callback is sufficient without an AndroidX dependency")
@@ -223,6 +234,7 @@ class MainActivity : Activity(), ScreenHost {
 
     override fun onResume() {
         super.onResume()
+        desktopFilesCard.updateAlerts()
         wallpaperCard.updateStatus()
         refreshPhoneDataControls()
         refreshConnection()
@@ -243,6 +255,7 @@ class MainActivity : Activity(), ScreenHost {
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         when (requestCode) {
+            RequestCodes.FILE_ALERTS -> desktopFilesCard.onAlertPermissionResult()
             RequestCodes.CAMERA_PERMISSION -> {
                 if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) launchPairingScanner()
                 else showStatus("Camera access is off. You can enter the pairing code instead.")

@@ -159,25 +159,29 @@ class PairingClient {
         request(socket, "people.calls.replace", JSONObject().put("items", entries))
     }
 
-    fun fetchDesktopFiles(desktop: TrustedDesktop): List<DesktopFile> {
-        return openSession(desktop).use { socket ->
-            val items = request(socket, "transfer.outgoing.list", JSONObject())
-                .body.getJSONArray("items")
-            require(items.length() <= 20)
-            (0 until items.length()).map { index ->
-                val item = items.getJSONObject(index)
-                val id = UUID.fromString(item.getString("id")).toString()
-                val name = item.getString("fileName")
-                val size = item.getLong("size")
-                val sha256 = item.getString("sha256")
-                require(name.isNotEmpty() && name != "." && name != ".."
-                    && name.toByteArray(Charsets.UTF_8).size <= 240
-                    && !name.contains('/') && !name.contains('\\')
-                    && name.none { Character.isISOControl(it) })
-                require(size in 0..100_000_000_000L
-                    && sha256.matches(Regex("[0-9a-f]{64}")))
-                DesktopFile(id, name, size, sha256)
-            }
+    fun supportsDesktopFiles(socket: SSLSocket): Boolean =
+        serverCapabilities[socket]?.contains("transfer.receive") == true
+
+    fun fetchDesktopFiles(desktop: TrustedDesktop): List<DesktopFile> =
+        openSession(desktop).use { fetchDesktopFiles(it) }
+
+    fun fetchDesktopFiles(socket: SSLSocket): List<DesktopFile> {
+        val items = request(socket, "transfer.outgoing.list", JSONObject())
+            .body.getJSONArray("items")
+        require(items.length() <= 20)
+        return (0 until items.length()).map { index ->
+            val item = items.getJSONObject(index)
+            val id = UUID.fromString(item.getString("id")).toString()
+            val name = item.getString("fileName")
+            val size = item.getLong("size")
+            val sha256 = item.getString("sha256")
+            require(name.isNotEmpty() && name != "." && name != ".."
+                && name.toByteArray(Charsets.UTF_8).size <= 240
+                && !name.contains('/') && !name.contains('\\')
+                && name.none { Character.isISOControl(it) })
+            require(size in 0..100_000_000_000L
+                && sha256.matches(Regex("[0-9a-f]{64}")))
+            DesktopFile(id, name, size, sha256)
         }
     }
 

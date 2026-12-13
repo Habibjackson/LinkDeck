@@ -137,6 +137,21 @@ against the distribution's Qt 6.10 development packages, not the local Qt 6.11
 toolchain. The package has passed dependency resolution simulation, but clean
 installation and upgrade tests remain release work.
 
+## Receiving files on Android
+
+On the PC, open **Transfers → Choose file** and select the destination phone.
+On Android, open **Transfers → Receive**. With **Keep connected** on, choose
+**Enable file alerts** if prompted and allow notifications. LinkDeck checks
+for queued files about every 10 seconds on the existing connection. A single
+notification shows the count and total size. Dismissing it silences those
+files until a new one arrives.
+
+Tap the notification to review the files and choose **Save file** for each
+one you want. Opening Receive also checks the queue automatically. **Refresh**
+works even with alerts off. Use **Download settings** to change the save
+folder or manage file alerts. File alerts do not require notification
+forwarding or access to other apps’ notifications.
+
 ## Android build
 
 Install Android SDK platform 37 and build tools with a JDK 17, then run:
