@@ -411,6 +411,12 @@ FocusScope {
             previewKey = "";
             gallery.reveal();
             list.forceActiveFocus();
+            // A hidden modal viewer can otherwise retain keyboard activation.
+            Qt.callLater(function () {
+                const owner = gallery.Window.window;
+                if (!viewer.visible && owner?.visible && owner.visibility !== Window.Minimized)
+                    owner.requestActivate();
+            });
         }
         ColumnLayout {
             id: previewControls

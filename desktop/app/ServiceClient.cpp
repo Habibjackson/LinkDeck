@@ -717,6 +717,29 @@ void ServiceClient::onPhonePeopleChanged()
     refreshPhonePeople();
 }
 
+// Keep global lookups independent of the Contacts pane's filter and paging.
+void ServiceClient::lookupSearchContacts(const QString &query)
+{
+    const auto request = ++m_searchRequest;
+    const auto term = query.trimmed().left(100);
+    if (term.isEmpty()) return;
+    if (!m_available) {
+        emit searchContactsReady(m_cachedPhoneContacts);
+        return;
+    }
+    const auto epoch = m_serviceEpoch;
+    QDBusInterface service(QString::fromLatin1(ServiceName), QString::fromLatin1(ObjectPath),
+        QString::fromLatin1(ServiceName), QDBusConnection::sessionBus());
+    auto *watcher = new QDBusPendingCallWatcher(service.asyncCall(
+        QStringLiteral("PhoneContactsPage"), 0, 30, term), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher, request, epoch]() {
+        QDBusPendingReply<QVariantList> reply = *watcher;
+        watcher->deleteLater();
+        if (request != m_searchRequest || epoch != m_serviceEpoch) return;
+        emit searchContactsReady(reply.isError() ? m_cachedPhoneContacts : decodedMaps(reply.value()));
+    });
+}
+
 void ServiceClient::searchPhoneContacts(const QString &search)
 {
     const QString value = search.trimmed().left(100);

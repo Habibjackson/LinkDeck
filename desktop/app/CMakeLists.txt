@@ -14,6 +14,7 @@ qt_add_qml_module(linkdeck
     SOURCES LiveClipboard.h PairingQr.h CommunicationController.h SnapshotListModel.h
     QML_FILES
         qml/Main.qml
+        qml/GlobalSearch.qml
         qml/HomePane.qml
         qml/ConnectionDialog.qml
         qml/ShareDialog.qml

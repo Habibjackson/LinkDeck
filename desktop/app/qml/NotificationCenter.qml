@@ -37,6 +37,15 @@ C.Popup {
             return false;
         return !query || [item.app, item.title, item.body].some(value => String(value || "").toLocaleLowerCase().includes(query));
     }) : []
+    property string highlighted: ""
+    function reveal(entry: var): void {
+        highlighted = JSON.stringify([entry.deviceId, entry.sourceKey]);
+        open();
+        Qt.callLater(function () {
+            const index = center.matches.findIndex(item => JSON.stringify([item.deviceId, item.sourceKey]) === center.highlighted);
+            if (index >= 0) list.positionViewAtIndex(index, ListView.Beginning);
+        });
+    }
     function selectApp(key: string, name: string): void {
         selectedName = name;
         selectedApp = key;
@@ -55,6 +64,7 @@ C.Popup {
         Service.refresh();
     }
     onClosed: {
+        highlighted = "";
         confirm.close();
         search.clear();
         selectApp("", "");
@@ -206,7 +216,8 @@ C.Popup {
                 required property var modelData
                 width: ListView.view.width - 10
                 implicitHeight: content.implicitHeight + 24
-                color: Theme.contentSurface
+                color: center.highlighted === JSON.stringify([row.modelData.deviceId, row.modelData.sourceKey])
+                    ? Theme.accentSoft : Theme.contentSurface
                 radius: Theme.radius
                 RowLayout {
                     id: content

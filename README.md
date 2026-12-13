@@ -143,6 +143,19 @@ The tray menu also lets you send files, share text and links, sync a phone,
 or start and stop ringing. With multiple phones, check the name beside each
 sync or ring action.
 
+Press **Ctrl+K** or select the magnifying glass in the top bar to search
+LinkDeck on this PC. Type a name, number, message snippet, file name or photo
+date. Use the category buttons to narrow results, ↑ and ↓ to select a match,
+Enter to open it, and Escape to close. Closing search clears the query.
+Choose the message icon beside a contact to open the SMS composer.
+Opening a result never sends a message or starts a call.
+
+Search covers contacts in the local desktop service (cached contacts when
+offline), unsent drafts for the current messaging connection, visible
+notifications, loaded photos, queued files and recent transfers. Message text
+comes from drafts and notifications. LinkDeck does not fetch SMS history.
+Use **Load more** in Photos to make older photos searchable.
+
 Press **Ctrl+0** for Home. Ctrl+1 through Ctrl+5 open Calls, Photos, Contacts,
 Transfers and Messages respectively. The folder button opens Transfers and
 the gear opens Settings and paired devices.

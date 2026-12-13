@@ -35,6 +35,13 @@ Rectangle {
         photos.scrollToTop();
         peopleList.positionViewAtBeginning();
     }
+    function revealContact(entry: var, index: int): void {
+        contactSearch.text = index < 0 ? String(entry.name || entry.numbers?.[0] || "") : "";
+        Qt.callLater(function () {
+            if (pane.selectedIndex >= 0)
+                peopleList.positionViewAtIndex(pane.selectedIndex, ListView.Contain);
+        });
+    }
     function previewPhoto(entry: var): void {
         photos.preview(entry);
     }

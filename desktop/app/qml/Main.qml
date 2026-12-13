@@ -15,16 +15,60 @@ Window {
     color: Theme.canvas
     flags: Qt.Window | Qt.FramelessWindowHint
 
+    readonly property bool canSearch: !needsPairing && !pairingOpen && !fileDialog.visible
+        && !shareDialog.visible && !diagnostics.visible && !notificationCenter.visible && pendingRevokeId === ""
+    function openSearch(): void {
+        if (!canSearch) return;
+        contactsDrawer.close();
+        phoneDrawer.close();
+        globalSearch.open();
+    }
+    Shortcut {
+        sequence: "Ctrl+K"
+        enabled: root.canSearch && !globalSearch.visible
+        onActivated: root.openSearch()
+    }
+    GlobalSearch {
+        id: globalSearch
+        notices: root.visibleNotifications
+        drafts: messageComposer.drafts
+        onChosen: (kind, entry) => {
+            if (kind === "notice") {
+                notificationCenter.reveal(entry);
+            } else if (kind === "photo") {
+                root.page = 3;
+                listPane.previewPhoto(entry);
+            } else if (kind === "transfer") {
+                root.page = 2;
+                transfersPane.revealTransfer(entry.id);
+            } else if (kind === "contact") {
+                root.showContacts();
+                const key = root.itemKey(entry);
+                const index = root.contextItems.findIndex(item => root.itemKey(item) === key);
+                listPane.revealContact(entry, index);
+                root.selectedItemKey = key;
+                root.selectedIndex = index;
+                if (index < 0) root.dialerEntryOverride = entry;
+            } else if (kind === "draft" || kind === "compose") {
+                root.page = 6;
+                root.openCommunication("message", entry);
+            }
+        }
+    }
+    onCanSearchChanged: if (!canSearch && globalSearch?.visible) globalSearch.close()
     ConnectionDialog { id: diagnostics }
     NotificationCenter {
         id: notificationCenter
         notices: root.visibleNotifications
     }
     ShareDialog { id: shareDialog }
-    onVisibleChanged: if (!visible && shareDialog.clipboardMode) shareDialog.close()
+    onVisibleChanged: if (!visible) {
+        globalSearch.close();
+        if (shareDialog.clipboardMode) shareDialog.close();
+    }
     Shortcut {
         sequence: "Ctrl+Shift+V"
-        enabled: !root.needsPairing && !root.pairingOpen && !fileDialog.visible && !diagnostics.visible
+        enabled: !globalSearch.visible && !root.needsPairing && !root.pairingOpen && !fileDialog.visible && !diagnostics.visible
             && !notificationCenter.visible && root.pendingRevokeId === "" && !shareDialog.sending
         onActivated: {
             phoneDrawer.close();
@@ -45,7 +89,7 @@ Window {
         objectName: "windowFileDrop"
         anchors.fill: parent
         z: 20
-        enabled: !fileDialog.visible && !root.needsPairing && !root.pairingOpen && root.pendingRevokeId === ""
+        enabled: !globalSearch.visible && !fileDialog.visible && !root.needsPairing && !root.pairingOpen && root.pendingRevokeId === ""
             && !shareDialog.visible && !diagnostics.visible && !notificationCenter.visible
             && !phoneDrawer.visible && !contactsDrawer.visible
         onEntered: drag => drag.accepted = drag.hasUrls && !!(drag.supportedActions & Qt.CopyAction)
@@ -121,6 +165,7 @@ Window {
     function trayAction(action: string): void {
         if (needsPairing || pairingOpen || pendingRevokeId !== "" || fileDialog.visible)
             return;
+        globalSearch.close();
         notificationCenter.close();
         diagnostics.close();
         phoneDrawer.close();
@@ -306,7 +351,7 @@ Window {
 
     Shortcut {
         sequence: "Ctrl+Shift+N"
-        enabled: !fileDialog.visible && !root.needsPairing && !root.pairingOpen && !shareDialog.visible && !diagnostics.visible
+        enabled: !globalSearch.visible && !fileDialog.visible && !root.needsPairing && !root.pairingOpen && !shareDialog.visible && !diagnostics.visible
             && !notificationCenter.visible && root.pendingRevokeId === ""
         onActivated: {
             phoneDrawer.close();
@@ -316,32 +361,32 @@ Window {
     }
     Shortcut {
         sequence: "Ctrl+0"
-        enabled: !fileDialog.visible && !root.needsPairing && !root.pairingOpen && !shareDialog.opened
+        enabled: !globalSearch.visible && !fileDialog.visible && !root.needsPairing && !root.pairingOpen && !shareDialog.opened
         onActivated: root.page = 0
     }
     Shortcut {
         sequence: "Ctrl+1"
-        enabled: !fileDialog.visible && !root.needsPairing && !root.pairingOpen
+        enabled: !globalSearch.visible && !fileDialog.visible && !root.needsPairing && !root.pairingOpen
         onActivated: root.page = 5
     }
     Shortcut {
         sequence: "Ctrl+2"
-        enabled: !fileDialog.visible && !root.needsPairing && !root.pairingOpen
+        enabled: !globalSearch.visible && !fileDialog.visible && !root.needsPairing && !root.pairingOpen
         onActivated: root.page = 3
     }
     Shortcut {
         sequence: "Ctrl+3"
-        enabled: !fileDialog.visible && !root.needsPairing && !root.pairingOpen
+        enabled: !globalSearch.visible && !fileDialog.visible && !root.needsPairing && !root.pairingOpen
         onActivated: root.page = 6
     }
     Shortcut {
         sequence: "Ctrl+4"
-        enabled: !fileDialog.visible && !root.needsPairing && !root.pairingOpen
+        enabled: !globalSearch.visible && !fileDialog.visible && !root.needsPairing && !root.pairingOpen
         onActivated: root.page = 2
     }
     Shortcut {
         sequence: "Ctrl+5"
-        enabled: !fileDialog.visible && !root.needsPairing && !root.pairingOpen
+        enabled: !globalSearch.visible && !fileDialog.visible && !root.needsPairing && !root.pairingOpen
         onActivated: root.page = 8
     }
 
@@ -435,6 +480,7 @@ Window {
                     onPageRequested: function (target) {
                         root.page = target;
                     }
+                    onSearchRequested: root.openSearch()
                     onActiveCallsRequested: {
                         callWindow.raise();
                         callWindow.requestActivate();

@@ -153,6 +153,7 @@ public:
     Q_INVOKABLE void queueSelectedMediaPreview(const QString &deviceId,
         const QString &assetId);
     Q_INVOKABLE void loadMoreSelectedMedia();
+    Q_INVOKABLE void lookupSearchContacts(const QString &query);
     Q_INVOKABLE void searchPhoneContacts(const QString &search);
     Q_INVOKABLE void refreshPhonePeople();
     Q_INVOKABLE void loadMorePhoneContacts();
@@ -188,6 +189,7 @@ signals:
     void photosChanged();
     void photoImportRequested(const QString &deviceId, const QString &assetId, bool accepted);
     void selectedMediaChanged();
+    void searchContactsReady(const QVariantList &contacts);
     void phonePeopleChanged();
     void fileSelectionChanged();
     void fileProgressChanged();
@@ -279,6 +281,7 @@ private:
     int m_phoneContactsRefreshTarget = 100;
     QString m_loadedContactSearch;
     QVariantList m_recentPhoneCalls;
+    quint64 m_searchRequest = 0;
     QString m_contactSearch;
     bool m_phoneContactsHasMore = false;
     bool m_phoneContactsLoading = false;

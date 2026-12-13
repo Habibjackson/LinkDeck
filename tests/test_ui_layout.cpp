@@ -83,7 +83,14 @@ public slots:
         ++invitations;
         return QStringLiteral(R"({"manualCode":"000G-40R4-0M30-E209-185G-R38E"})");
     }
-    QVariantList PhoneContactsPage(int offset, int limit, const QString &) { return contacts.mid(offset, limit); }
+    QVariantList PhoneContactsPage(int offset, int limit, const QString &term) {
+        if (term.isEmpty()) return contacts.mid(offset, limit);
+        QVariantList filtered;
+        for (const auto &entry : contacts)
+            if (entry.toMap().value("name").toString().contains(term, Qt::CaseInsensitive))
+                filtered.append(entry);
+        return filtered.mid(offset, limit);
+    }
     QVariantList DialerContacts(const QString &number) { return number.isEmpty() ? QVariantList{} : QVariantList{QVariantMap{{"id", "0"}, {"deviceId", "phone"}, {"name", "Maya Chen"}, {"matchedNumber", "+15550100100"}, {"numbers", QStringList{"+15550100100"}}}}; }
     QVariantList RecentPhoneCalls() { return calls; }
     QString QueueSelectedMediaPreview(const QString &device, const QString &asset) {
@@ -360,6 +367,91 @@ private slots:
         }
         if (pageId == 8) { auto *input = item("messageInput"); QVERIFY(input && input->isVisible()); QVERIFY(bounds.contains(rect(input))); QVERIFY(input->height() >= 64); }
         if (width == 640 || width == 1280) shot(QString("%1x%2-page%3").arg(width).arg(height).arg(pageId));
+    }
+    void globalSearchNavigatesLocalResults() {
+        const auto original = service.transfers;
+        service.transfers = {QVariantMap{{"id", "match"}, {"deviceId", "phone"}, {"fileName", "Maya.pdf"},
+            {"deviceName", "My phone"}, {"state", "completed"}, {"size", 8192}}};
+        client->refresh();
+        page(8, 640, 520);
+        auto *draft = item("messageInput");
+        QTRY_VERIFY(draft && draft->isVisible());
+        draft->setProperty("text", "Remember Maya");
+        draft->forceActiveFocus();
+        auto open = [this]() {
+            QTest::keyClick(window, Qt::Key_K, Qt::ControlModifier);
+            QTRY_VERIFY(item("globalQuery") && item("globalQuery")->hasActiveFocus());
+            QCOMPARE(item("globalQuery")->property("text").toString(), QString{});
+        };
+        open();
+        auto *query = item("globalQuery");
+        auto *list = item("globalResults");
+        QVERIFY(query && list);
+        query->setProperty("text", "mAyA");
+        QTRY_COMPARE(list->property("count").toInt(), 3);
+        QTest::keyClick(window, Qt::Key_Down);
+        QTRY_COMPARE(list->property("currentIndex").toInt(), 1);
+        QTest::qWait(250);
+        shot("search-compact");
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(!query->isVisible());
+        QCOMPARE(draft->property("text").toString(), "Remember Maya");
+        draft->setProperty("text", "");
+        open();
+        query->setProperty("text", "Contact 173 ");
+        QTRY_COMPARE(list->property("count").toInt(), 1);
+        QCOMPARE(client->phoneContacts().size(), 100);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(window->property("selectedItemKey").toString(), "phone/173");
+        QTRY_COMPARE(item("contactDialer")->property("selectedEntry").toMap().value("id").toString(), "173");
+        page(0);
+        open();
+        query->setProperty("text", "meeting");
+        QTRY_COMPARE(list->property("count").toInt(), 8);
+        QVERIFY(QMetaObject::invokeMethod(item("globalCategory3"), "clicked"));
+        QTRY_COMPARE(list->property("count").toInt(), 30);
+        QTest::keyClick(window, Qt::Key_Up);
+        QTRY_COMPARE(list->property("currentIndex").toInt(), 29);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(item("notificationResults") && item("notificationResults")->isVisible());
+        QTRY_VERIFY(item("notificationResults")->property("contentY").toDouble() > 0);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!item("notificationResults") || !item("notificationResults")->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(item("openGlobalSearch"), "clicked"));
+        QTRY_VERIFY(query->hasActiveFocus());
+        query->setProperty("text", "nothing matched");
+        QTRY_COMPARE(list->property("count").toInt(), 0);
+        QTest::keyClick(window, Qt::Key_Return);
+        QVERIFY(query->isVisible());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!query->isVisible());
+        open();
+        query->setProperty("text", "Maya.pdf");
+        QTRY_COMPARE(list->property("count").toInt(), 1);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(window->property("page").toInt(), 2);
+        QTRY_COMPARE(item("transferHistory")->property("currentIndex").toInt(), 0);
+        open();
+        query->setProperty("text", "Photo 7.jpg");
+        QTRY_COMPARE(list->property("count").toInt(), 1);
+        QTest::keyClick(window, Qt::Key_Return);
+        auto *viewer = window->findChild<QQuickWindow *>("photoViewer");
+        QTRY_VERIFY(viewer && viewer->isVisible());
+        QTRY_COMPARE(item("photoGallery")->property("position").toInt(), 7);
+        QTest::keyClick(viewer, Qt::Key_Escape);
+        QTRY_VERIFY(!viewer->isVisible());
+        QTRY_VERIFY(window->isActive());
+        open();
+        query->setProperty("text", "Maya Chen");
+        QTRY_VERIFY(item("searchCompose0") && item("searchCompose0")->isVisible());
+        QTest::mouseClick(window, Qt::LeftButton, {}, rect(item("searchCompose0")).center().toPoint());
+        QTRY_VERIFY(draft->isVisible());
+        QCOMPARE(item("messageComposer")->property("number").toString(), "+15550100000");
+        QVERIFY(draft->property("text").toString().isEmpty());
+        service.transfers = original;
+        client->refresh();
+        page(0);
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
     void clipboardSyncIsExplicitAndTemporary() {
         page(2, 640, 520);

@@ -8,7 +8,10 @@ import QtQuick.Templates as T
 Item {
     id: header
     property int page: 0
+    readonly property bool showActiveCall: Communication.calls.length > 0 || !!Communication.pendingCall.number
+    readonly property bool iconsOnly: width < 590 && showActiveCall
     signal pageRequested(int target)
+    signal searchRequested
     signal activeCallsRequested
     implicitHeight: Theme.headerHeight
 
@@ -62,7 +65,7 @@ Item {
                     id: topTab
                     required property var modelData
                     objectName: "topTab" + modelData.page
-                    Layout.preferredWidth: (modelData.page === 8 ? 120 : 98) - (header.width < 600 ? 7 : 0)
+                    Layout.preferredWidth: header.iconsOnly ? 76 : (modelData.page === 8 ? 120 : 98) - (header.width < 600 ? 7 : 0)
                     Layout.fillHeight: true
                     readonly property bool tabSelected: header.page === modelData.page || (modelData.page === 5 && header.page === 6)
                     text: modelData.label
@@ -110,7 +113,7 @@ Item {
                     contentItem: Item {
                         Row {
                             anchors.centerIn: parent
-                            spacing: 9
+                            spacing: header.width < 600 ? 5 : 9
                             LineIcon {
                                 width: 20
                                 height: 20
@@ -119,6 +122,7 @@ Item {
                                 color: Theme.text
                             }
                             Text {
+                                visible: !header.iconsOnly
                                 text: topTab.text
                                 color: topTab.tabSelected ? Theme.text : Theme.secondaryText
                                 font.family: Theme.fontFamily
@@ -133,7 +137,13 @@ Item {
                 Layout.fillWidth: true
             }
             IconButton {
-                visible: Communication.calls.length > 0 || !!Communication.pendingCall.number
+                objectName: "openGlobalSearch"
+                label: qsTr("Search LinkDeck (Ctrl+K)")
+                iconName: "search"
+                onClicked: header.searchRequested()
+            }
+            IconButton {
+                visible: header.showActiveCall
                 label: qsTr("Active calls")
                 iconName: "calls"
                 selected: true
