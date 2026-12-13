@@ -2,6 +2,7 @@
 #include "ContactMatching.h"
 #include "DeviceSchema.h"
 
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -560,6 +561,53 @@ QList<PhoneNotification> DeviceRepository::notifications(int limit) const
             query.value(6).toString(), query.value(7).toString(), query.value(8).toByteArray(), query.value(9).toString()});
     }
     return result;
+}
+
+QString PhoneNotification::dismissalToken() const
+{
+    // Android can reuse a source key for updated content while confirmation is open.
+    const QJsonArray fields{deviceId, sourceKey, packageName, app, title, body, postedAt, removedAt};
+    return QString::fromLatin1(QCryptographicHash::hash(
+        QJsonDocument(fields).toJson(QJsonDocument::Compact), QCryptographicHash::Sha256).toHex());
+}
+
+bool DeviceRepository::dismissNotifications(const QStringList &tokens)
+{
+    if (tokens.isEmpty() || tokens.size() > 100 || !m_database.transaction()) return false;
+    QSet<QString> pending(tokens.cbegin(), tokens.cend());
+    for (const auto &item : notifications()) {
+        if (pending.remove(item.dismissalToken()) && !dismissNotification(item.deviceId, item.sourceKey)) {
+            m_database.rollback();
+            return false;
+        }
+    }
+    if (pending.isEmpty() && m_database.commit()) return true;
+    m_database.rollback();
+    return false;
+}
+
+QVariantMap DeviceRepository::mutedNotificationApps() const
+{
+    QVariantMap apps;
+    QSqlQuery query(m_database);
+    if (query.exec(QStringLiteral("SELECT key, value FROM settings WHERE key GLOB 'mute:*'"))) {
+        while (query.next())
+            apps.insert(query.value(0).toString().mid(5), query.value(1).toString());
+    }
+    return apps;
+}
+
+bool DeviceRepository::setNotificationMuted(const QString &packageName, const QString &app, bool muted)
+{
+    static const QRegularExpression valid(QStringLiteral("^[A-Za-z0-9_.]{1,256}$"));
+    if (!valid.match(packageName).hasMatch() || (muted && (app.isEmpty() || app.size() > 120)))
+        return false;
+    QSqlQuery query(m_database);
+    query.prepare(muted ? QStringLiteral("INSERT OR REPLACE INTO settings(key, value) VALUES(?, ?)")
+                        : QStringLiteral("DELETE FROM settings WHERE key = ?"));
+    query.addBindValue(QStringLiteral("mute:") + packageName);
+    if (muted) query.addBindValue(app);
+    return query.exec();
 }
 
 bool DeviceRepository::clearNotifications()

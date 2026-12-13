@@ -34,6 +34,7 @@ class ServiceClient final : public QObject {
     Q_PROPERTY(QVariantList sharedItems READ sharedItems NOTIFY sharedItemsChanged)
     Q_PROPERTY(QVariantList outgoingShares READ outgoingShares NOTIFY outgoingSharesChanged)
     Q_PROPERTY(QString shareStatus READ shareStatus NOTIFY outgoingSharesChanged)
+    Q_PROPERTY(QVariantMap mutedNotificationApps READ mutedNotificationApps NOTIFY stateChanged)
     Q_PROPERTY(QVariantList notifications READ notifications NOTIFY notificationsChanged)
     Q_PROPERTY(int notificationRetentionDays READ notificationRetentionDays
         NOTIFY notificationRetentionChanged)
@@ -126,6 +127,9 @@ public:
     Q_INVOKABLE void copyText(const QString &text);
     Q_INVOKABLE void queueShare(const QString &deviceId, const QString &text);
     Q_INVOKABLE void clearOutgoingShares();
+    QVariantMap mutedNotificationApps() const { return m_mutedNotificationApps; }
+    Q_INVOKABLE void setNotificationMuted(const QString &packageName, const QString &app, bool muted);
+    Q_INVOKABLE void dismissNotifications(const QStringList &tokens);
     Q_INVOKABLE void clearNotifications();
     Q_INVOKABLE void dismissNotification(const QString &deviceId, const QString &sourceKey);
     Q_INVOKABLE void setNotificationRetentionDays(int days);
@@ -158,6 +162,7 @@ signals:
     void sharedItemsChanged();
     void outgoingSharesChanged();
     void shareQueued(bool success);
+    void notificationUpdateFinished(bool success);
     void notificationsChanged();
     void notificationRetentionChanged();
     void transfersChanged();
@@ -226,6 +231,8 @@ private:
     QVariantList m_sharedItems;
     QVariantList m_outgoingShares;
     QString m_shareStatus;
+    void updateNotifications(const QString &method, const QVariantList &arguments);
+    QVariantMap m_mutedNotificationApps;
     QVariantList m_notifications;
     int m_notificationRetentionDays = 7;
     QVariantList m_transfers;

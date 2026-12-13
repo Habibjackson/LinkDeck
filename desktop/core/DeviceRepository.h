@@ -56,6 +56,7 @@ struct PhoneNotification {
     QString removedAt;
     QByteArray appIconPng;
     QString actionsJson = QStringLiteral("[]");
+    QString dismissalToken() const;
 };
 
 enum class NotificationWriteResult { Error, Unchanged, Changed };
@@ -158,6 +159,9 @@ public:
         const QSet<QString> &activeKeys);
     QList<PhoneNotification> notifications(int limit = 100) const;
     bool clearNotifications();
+    bool dismissNotifications(const QStringList &tokens);
+    QVariantMap mutedNotificationApps() const;
+    bool setNotificationMuted(const QString &packageName, const QString &app, bool muted);
     bool dismissNotification(const QString &deviceId, const QString &sourceKey);
     int notificationRetentionDays() const;
     bool setNotificationRetentionDays(int days);

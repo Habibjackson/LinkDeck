@@ -16,6 +16,10 @@ Window {
     flags: Qt.Window | Qt.FramelessWindowHint
 
     ConnectionDialog { id: diagnostics }
+    NotificationCenter {
+        id: notificationCenter
+        notices: root.visibleNotifications
+    }
     ShareDialog { id: shareDialog }
 
     property int page: 0
@@ -61,6 +65,7 @@ Window {
     function trayAction(action: string): void {
         if (needsPairing || pairingOpen || pendingRevokeId !== "")
             return;
+        notificationCenter.close();
         diagnostics.close();
         phoneDrawer.close();
         contactsDrawer.close();
@@ -244,6 +249,16 @@ Window {
     }
 
     Shortcut {
+        sequence: "Ctrl+Shift+N"
+        enabled: !root.needsPairing && !root.pairingOpen && !shareDialog.visible && !diagnostics.visible
+            && !notificationCenter.visible && root.pendingRevokeId === ""
+        onActivated: {
+            phoneDrawer.close();
+            contactsDrawer.close();
+            notificationCenter.open();
+        }
+    }
+    Shortcut {
         sequence: "Ctrl+0"
         enabled: !root.needsPairing && !root.pairingOpen && !shareDialog.opened
         onActivated: root.page = 0
@@ -342,6 +357,10 @@ Window {
                     anchors.fill: parent
                     shortLayout: root.shortSidebar
                     notificationCount: root.visibleNotifications.length
+                    onManageRequested: {
+                        phoneDrawer.close();
+                        notificationCenter.open();
+                    }
                     notifications: noticesModel
                     initialLoading: root.initialLoading
                     drafts: root.notificationDrafts
@@ -568,6 +587,7 @@ Window {
 
                                     SettingsPane {
                                         onDiagnosticsRequested: diagnostics.open()
+                                        onNotificationsRequested: notificationCenter.open()
                                         visible: root.page === 7
                                         Layout.fillWidth: true
                                         Layout.fillHeight: true

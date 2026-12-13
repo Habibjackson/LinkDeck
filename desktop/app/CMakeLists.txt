@@ -33,6 +33,7 @@ qt_add_qml_module(linkdeck
         qml/AppIcon.qml
         qml/PeopleRow.qml
         qml/NotificationCard.qml
+        qml/NotificationCenter.qml
         qml/CallWindow.qml
         qml/CallControl.qml
         qml/MessageComposer.qml

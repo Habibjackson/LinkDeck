@@ -27,6 +27,8 @@ public:
     QString shareTarget, shareText;
     bool rejectShare = true;
     QString ringTarget, ringValue, syncTarget;
+    QVariantMap mutedApps;
+    QStringList dismissed;
     QString networkIssue;
     bool anotherPhone = false;
     bool online = true;
@@ -35,7 +37,7 @@ public:
     QVariantMap state{{"controlsReady", true}, {"battery", 83}, {"sound", "normal"}, {"mediaEnabled", true}};
 public slots:
     QVariantMap Status() { return {{"state", "ready"}, {"deviceCount", hasPhone ? 1 : 0},
-        {"port", networkIssue.isEmpty() ? 4321 : 0}, {"networkIssue", networkIssue}}; }
+        {"port", networkIssue.isEmpty() ? 4321 : 0}, {"networkIssue", networkIssue}, {"mutedNotificationApps", mutedApps}}; }
     QVariantList Devices() {
         if (!hasPhone) return {};
         QVariantList result{QVariantMap{{"id", "phone"}, {"name", "My Android phone"},
@@ -60,6 +62,18 @@ public slots:
     QVariantList RecentPhoneCalls() { return calls; }
     QVariantList SelectedMediaPage(int offset, int limit) { return media.mid(offset, limit); }
     QVariantList Notifications() { return notifications; }
+    bool SetNotificationMuted(const QString &package, const QString &app, bool muted) {
+        if (muted) mutedApps.insert(package, app);
+        else mutedApps.remove(package);
+        return true;
+    }
+    bool DismissNotifications(const QStringList &tokens) {
+        dismissed = tokens;
+        notifications.removeIf([&](const QVariant &value) {
+            return tokens.contains(value.toMap().value("dismissalToken").toString());
+        });
+        return true;
+    }
     QVariantList SharedItems() {
         return {QVariantMap{{"deviceName", "Phone"}, {"text", "<b>literal text</b>"}}};
     }
@@ -400,6 +414,71 @@ private slots:
         QCOMPARE(window->property("selectedItemKey").toString(), selected);
         QCOMPARE(window->property("selectedIndex").toInt(), 1);
         QCOMPARE(input->property("text").toString(), "An unsent draft"); QVERIFY(input->hasActiveFocus());
+    }
+    void notificationCenterFiltersAndConfirmsSnapshot() {
+        page(0);
+        const auto original = service.notifications;
+        service.notifications.clear();
+        for (int i = 0; i < 3; ++i) {
+            service.notifications.append(QVariantMap{{"deviceId", "phone"}, {"sourceKey", QString::number(i)},
+                {"dismissalToken", QString::number(i)}, {"packageName", i == 2 ? "org.notes" : "org.calendar"},
+                {"app", i == 2 ? "Notes" : "Calendar"}, {"title", i ? "Project review" : "Team lunch"},
+                {"body", i ? "Design update at 10 AM" : "Meet in the courtyard"},
+                {"deviceName", "My phone"}, {"postedAt", "2026-11-13T08:00:00Z"}});
+        }
+        client->refresh();
+        QTRY_COMPARE(client->notifications().size(), 3);
+        QVERIFY(item("manageNotifications") && item("manageNotifications")->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(item("manageNotifications"), "clicked"));
+        QTRY_VERIFY(item("notificationSearch") && item("notificationSearch")->hasActiveFocus());
+        auto *search = item("notificationSearch");
+        auto *results = item("notificationResults");
+        auto *picker = item("notificationApp");
+        QVERIFY(results && picker);
+        QTRY_COMPARE(results->property("count").toInt(), 3);
+        QTest::qWait(100);
+        shot("notifications-center");
+        search->setProperty("text", "  DESIGN  ");
+        QTRY_COMPARE(results->property("count").toInt(), 2);
+        picker->forceActiveFocus();
+        QTest::keyClick(window, Qt::Key_Down);
+        QTRY_COMPARE(picker->property("currentIndex").toInt(), 1);
+        QTRY_COMPARE(results->property("count").toInt(), 1);
+        QVERIFY(QMetaObject::invokeMethod(item("muteNotifications"), "clicked"));
+        QTRY_VERIFY(client->mutedNotificationApps().contains("org.calendar"));
+        QTRY_COMPARE(item("muteNotifications")->property("label").toString(), "Unmute");
+        window->resize(640, 520);
+        theme->setProperty("dark", false);
+        QTest::qWait(100);
+        shot("notifications-muted");
+        QVERIFY(QRectF(0, 0, 640, 520).contains(rect(item("dismissMatches"))));
+        QVERIFY(QMetaObject::invokeMethod(item("dismissMatches"), "clicked"));
+        QTRY_VERIFY(item("confirmDismiss") && item("confirmDismiss")->isVisible());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QVERIFY(service.dismissed.isEmpty());
+        search->setProperty("text", "");
+        QTRY_COMPARE(results->property("count").toInt(), 2);
+        QVERIFY(QMetaObject::invokeMethod(item("dismissMatches"), "clicked"));
+        QTRY_VERIFY(item("confirmDismiss") && item("confirmDismiss")->isVisible());
+        QTest::qWait(100);
+        shot("notifications-confirm");
+        QVERIFY(QMetaObject::invokeMethod(item("confirmDismiss"), "clicked"));
+        QTRY_COMPARE(service.dismissed, QStringList({"0", "1"}));
+        QTRY_COMPARE(results->property("count").toInt(), 0);
+        QCOMPARE(client->notifications().size(), 1);
+        QVERIFY(QMetaObject::invokeMethod(item("muteNotifications"), "clicked"));
+        QTRY_VERIFY(client->mutedNotificationApps().isEmpty());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!item("notificationSearch") || !item("notificationSearch")->isVisible());
+        QTest::keyClick(window, Qt::Key_N, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_VERIFY(item("notificationSearch") && item("notificationSearch")->hasActiveFocus());
+        QTRY_COMPARE(item("notificationResults")->property("count").toInt(), 1);
+        QTest::keyClick(window, Qt::Key_Escape);
+        theme->setProperty("dark", true);
+        service.notifications = original;
+        client->refresh();
+        QTRY_COMPARE(client->notifications().size(), original.size());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
     void trayReflectsStatusAndRestoresTheWindow() {
         page(0);

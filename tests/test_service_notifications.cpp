@@ -76,6 +76,52 @@ private slots:
         QCOMPARE(changed.size(), 1);
         QVERIFY(service.Notifications().isEmpty());
     }
+    void dismissesOnlyUnchangedResultsInOneTransaction() {
+        DeviceRepository repository(":memory:");
+        QVERIFY(repository.addDevice({"phone", "Phone", "android", "pin", {}}));
+        NetworkServer network(&repository);
+        Service service(&repository, &network);
+        QSignalSpy changed(&service, &Service::NotificationsChanged);
+        PhoneNotification first{"phone", "a", "org.calendar", "Calendar", "Plan", "Body", "2026-12-01T10:00:00Z", {}};
+        auto second = first;
+        second.sourceKey = "b";
+        second.postedAt = "2026-12-01T09:00:00Z";
+        QCOMPARE(repository.upsertNotification(first), NotificationWriteResult::Changed);
+        QCOMPARE(repository.upsertNotification(second), NotificationWriteResult::Changed);
+        const QStringList tokens{first.dismissalToken(), second.dismissalToken()};
+        QCOMPARE(service.Notifications().first().toMap().value("dismissalToken").toString(), tokens.first());
+        second.body = "Changed";
+        QCOMPARE(repository.upsertNotification(second), NotificationWriteResult::Changed);
+        QVERIFY(!service.DismissNotifications(tokens));
+        QCOMPARE(service.Notifications().size(), 2);
+        QCOMPARE(changed.size(), 0);
+        auto later = first;
+        later.sourceKey = "c";
+        QCOMPARE(repository.upsertNotification(later), NotificationWriteResult::Changed);
+        QVERIFY(service.DismissNotifications({first.dismissalToken(), second.dismissalToken()}));
+        QCOMPARE(changed.size(), 1);
+        QCOMPARE(service.Notifications().size(), 1);
+        QCOMPARE(repository.notifications().first().sourceKey, "c");
+    }
+    void mutedAppsSurviveRestartAndEmptyHistory() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto path = dir.filePath("notices.db");
+        {
+            DeviceRepository repository(path);
+            NetworkServer network(&repository);
+            Service service(&repository, &network);
+            QVERIFY(!service.SetNotificationMuted("", "Chat", true));
+            QVERIFY(service.SetNotificationMuted("org.chat", "Chat", true));
+            QVERIFY(service.ClearNotifications());
+        }
+        DeviceRepository repository(path);
+        NetworkServer network(&repository);
+        Service service(&repository, &network);
+        QCOMPARE(service.Status().value("mutedNotificationApps").toMap().value("org.chat").toString(), "Chat");
+        QVERIFY(service.SetNotificationMuted("org.chat", "Chat", false));
+        QVERIFY(repository.mutedNotificationApps().isEmpty());
+    }
     void nativeAlertsCarryDetailsAndTheAppIcon() {
         auto bus = QDBusConnection::sessionBus();
         NotificationServer notifications;

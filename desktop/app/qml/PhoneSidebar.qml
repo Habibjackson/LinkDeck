@@ -15,6 +15,7 @@ Item {
     // Unsent notification replies, keyed by notification; owned by the window.
     property var drafts: ({})
     required property SnapshotListModel notifications
+    signal manageRequested()
     signal pairRequested
 
     function showTop() {
@@ -245,28 +246,11 @@ Item {
                         font.pointSize: 15
                         font.weight: Font.DemiBold
                     }
-                    T.AbstractButton {
-                        id: clearNotices
-                        enabled: Service.available
-                        visible: sidebar.notificationCount > 0
-                        Layout.preferredWidth: 64
-                        Layout.preferredHeight: 44
-                        text: qsTr("Clear all")
-                        Accessible.name: text
-                        onClicked: Service.clearNotifications()
-                        activeFocusOnTab: true
-                        background: Rectangle {
-                            radius: Theme.radius
-                            color: clearNotices.hovered ? Theme.rowHover : "transparent"
-                            border.color: clearNotices.visualFocus ? Theme.accent : "transparent"
-                        }
-                        contentItem: Text {
-                            text: clearNotices.text
-                            color: Theme.accent
-                            font.pointSize: 9
-                            horizontalAlignment: Text.AlignRight
-                            verticalAlignment: Text.AlignVCenter
-                        }
+                    NavButton {
+                        objectName: "manageNotifications"
+                        label: qsTr("Manage")
+                        symbol: "search"
+                        onClicked: sidebar.manageRequested()
                     }
                 }
 

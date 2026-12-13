@@ -98,7 +98,17 @@ to queue something for your phone, even when it is offline. With a single
 connected phone that supports remote controls, **Ring phone** helps you find it.
 Home shows recent photos, transfers and calls. Transfers awaiting approval
 appear first. Selecting a call opens its details without placing a call.
-Notifications stay in the phone sidebar.
+To manage notifications, choose **Manage** in the phone sidebar, press
+**Ctrl+Shift+N**, or open **Settings → Manage notifications**. Search the
+100 most recent visible notifications by app, title or message. Choose an
+app from **All apps** to narrow the results or mute its desktop pop-ups
+across paired phones. Muted apps stay in the menu so you can unmute them
+even with no recent messages. Their notifications still appear in LinkDeck.
+
+**Dismiss results** removes the confirmed matches from the desktop list.
+If a result changes before confirmation, review the refreshed list and try
+again. **Settings → Clear history** deletes all saved notification history
+on this PC, including older items. Neither action dismisses alerts on the phone.
 
 If a phone is offline, select **Troubleshoot** on Home. You can also open
 **Settings → Connection check** at any time or use **Troubleshoot connection**

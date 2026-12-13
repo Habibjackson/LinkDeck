@@ -6,10 +6,13 @@ import QtQuick.Layouts
 // incoming-file folder.
 Flickable {
     id: settingsScroll
+    property bool confirmingClear: false
+    signal notificationsRequested()
     signal diagnosticsRequested()
     signal pairRequested
     signal unpairRequested(string deviceId)
     onVisibleChanged: {
+        confirmingClear = false;
         if (visible)
             Service.refreshStartup();
     }
@@ -207,6 +210,44 @@ Flickable {
             color: Theme.secondaryText
             font.family: Theme.fontFamily
             font.pointSize: 11
+        }
+        Text {
+            visible: settingsScroll.confirmingClear
+            width: Math.min(parent.width, 560)
+            text: qsTr("Delete all notification history from this PC, including older items? This cannot be undone. Your phone is unaffected.")
+            wrapMode: Text.WordWrap
+            color: Theme.warning
+        }
+        Flow {
+            width: parent.width
+            spacing: Theme.space1
+            NavButton {
+                label: settingsScroll.confirmingClear ? qsTr("Cancel") : qsTr("Manage notifications")
+                symbol: settingsScroll.confirmingClear ? "back" : "notifications"
+                onClicked: {
+                    if (settingsScroll.confirmingClear)
+                        settingsScroll.confirmingClear = false;
+                    else
+                        settingsScroll.notificationsRequested();
+                }
+            }
+            NavButton {
+                visible: !settingsScroll.confirmingClear
+                enabled: Service.available
+                label: qsTr("Clear history")
+                symbol: "close"
+                onClicked: settingsScroll.confirmingClear = true
+            }
+            NavButton {
+                visible: settingsScroll.confirmingClear
+                enabled: Service.available
+                label: qsTr("Delete all history")
+                symbol: "close"
+                onClicked: {
+                    settingsScroll.confirmingClear = false;
+                    Service.clearNotifications();
+                }
+            }
         }
         Text {
             text: qsTr("Incoming file folder")

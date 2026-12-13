@@ -34,6 +34,8 @@ public slots:
     bool ClearOutgoingShares();
     QVariantList Notifications() const;
     bool ClearNotifications();
+    bool DismissNotifications(const QStringList &tokens);
+    bool SetNotificationMuted(const QString &packageName, const QString &app, bool muted);
     bool DismissNotification(const QString &deviceId, const QString &sourceKey);
     int NotificationRetentionDays() const;
     bool SetNotificationRetentionDays(int days);

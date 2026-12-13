@@ -313,6 +313,17 @@ void NetworkPairingTest::pairsOnlyAfterDesktopApprovalAndRevokes()
     QVERIFY(repository.notifications().first().removedAt.isEmpty());
 
     posted.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    QVERIFY(repository.setNotificationMuted("org.example.chat", "Chat", true));
+    posted.body.insert(QStringLiteral("title"), QStringLiteral("Muted alert"));
+    client.write(protocol::encodeFrame(posted));
+    QTRY_VERIFY_WITH_TIMEOUT(client.bytesAvailable() > 0, 3000);
+    received.clear();
+    QVERIFY(decoder.feed(client.readAll(), &received, &error));
+    QCOMPARE(received.front().kind, QStringLiteral("response"));
+    QCOMPARE(repository.notifications().first().title, QStringLiteral("Muted alert"));
+    QCOMPARE(alertSpy.size(), 0);
+    QVERIFY(repository.setNotificationMuted("org.example.chat", "Chat", false));
+    posted.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
     posted.body.insert(QStringLiteral("title"), QStringLiteral("Detailed alert"));
     client.write(protocol::encodeFrame(posted));
     QTRY_VERIFY_WITH_TIMEOUT(client.bytesAvailable() > 0, 3000);

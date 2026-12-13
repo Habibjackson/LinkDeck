@@ -1058,6 +1058,34 @@ void ServiceClient::fetchNotifications()
     });
 }
 
+void ServiceClient::setNotificationMuted(const QString &packageName, const QString &app, bool muted)
+{
+    updateNotifications(QStringLiteral("SetNotificationMuted"), {packageName, app, muted});
+}
+
+void ServiceClient::dismissNotifications(const QStringList &tokens)
+{
+    updateNotifications(QStringLiteral("DismissNotifications"), {QVariant(tokens)});
+}
+
+void ServiceClient::updateNotifications(const QString &method, const QVariantList &arguments)
+{
+    if (!m_available) {
+        emit notificationUpdateFinished(false);
+        return;
+    }
+    QDBusInterface service(QString::fromLatin1(ServiceName), QString::fromLatin1(ObjectPath),
+        QString::fromLatin1(ServiceName), QDBusConnection::sessionBus());
+    auto *watcher = new QDBusPendingCallWatcher(service.asyncCallWithArgumentList(method, arguments), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher]() {
+        QDBusPendingReply<bool> reply = *watcher;
+        watcher->deleteLater();
+        fetchStatus();
+        fetchNotifications();
+        emit notificationUpdateFinished(!reply.isError() && reply.value());
+    });
+}
+
 void ServiceClient::clearNotifications()
 {
     if (!m_available)
@@ -1244,6 +1272,7 @@ void ServiceClient::fetchStatus()
         const bool recovered = !m_available;
         m_available = true;
         m_listeningPort = status.value(QStringLiteral("port"), -1).toInt();
+        m_mutedNotificationApps = decodedMap(status.value(QStringLiteral("mutedNotificationApps")));
         m_networkIssue = status.value(QStringLiteral("networkIssue")).toString();
         m_state = status.value(QStringLiteral("state")).toString();
         m_detail = status.value(QStringLiteral("detail")).toString();

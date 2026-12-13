@@ -105,6 +105,7 @@ QVariantMap Service::Status() const
         {QStringLiteral("state"), m_state},
         {QStringLiteral("detail"), m_detail},
         {QStringLiteral("deviceCount"), m_repository->devices().size()},
+        {QStringLiteral("mutedNotificationApps"), m_repository->mutedNotificationApps()},
         {QStringLiteral("networkIssue"), m_networkIssue},
         {QStringLiteral("port"), m_network->isListening() ? m_network->port() : 0},
     };
@@ -238,6 +239,7 @@ QVariantList Service::Notifications() const
         names.insert(device.id, device.name);
     for (const PhoneNotification &item : m_repository->notifications()) {
         result.append(QVariantMap{
+            {QStringLiteral("dismissalToken"), item.dismissalToken()},
             {QStringLiteral("deviceId"), item.deviceId},
             {QStringLiteral("deviceName"), names.value(item.deviceId)},
             {QStringLiteral("sourceKey"), item.sourceKey},
@@ -254,6 +256,20 @@ QVariantList Service::Notifications() const
         });
     }
     return result;
+}
+
+bool Service::DismissNotifications(const QStringList &tokens)
+{
+    if (!m_repository->dismissNotifications(tokens)) return false;
+    emit NotificationsChanged();
+    return true;
+}
+
+bool Service::SetNotificationMuted(const QString &packageName, const QString &app, bool muted)
+{
+    if (!m_repository->setNotificationMuted(packageName, app, muted)) return false;
+    emit StatusChanged();
+    return true;
 }
 
 bool Service::ClearNotifications()

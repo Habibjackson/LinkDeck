@@ -163,7 +163,7 @@ void NetworkServer::handleNotificationUpsert(QSslSocket *socket, Session &sessio
     if (changed == NotificationWriteResult::Changed) {
         emit notificationsChanged();
         // A reconnect snapshot replays existing notifications, so it stays silent.
-        if (!session.snapshotOpen)
+        if (!session.snapshotOpen && !m_repository->mutedNotificationApps().contains(packageName))
             emit notificationArrived(app, title, body, appIcon);
     }
 }
