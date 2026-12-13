@@ -33,13 +33,11 @@ add_subdirectory(protocol)
 add_subdirectory(desktop)
 add_subdirectory(tests)
 
-configure_file(packaging/deb/linkdeckd.service.in
-    ${CMAKE_CURRENT_BINARY_DIR}/linkdeckd.service @ONLY)
-configure_file(packaging/deb/org.linkdeck.Service1.service.in
-    ${CMAKE_CURRENT_BINARY_DIR}/org.linkdeck.Service1.service @ONLY)
-install(FILES ${CMAKE_CURRENT_BINARY_DIR}/linkdeckd.service DESTINATION lib/systemd/user)
-install(FILES ${CMAKE_CURRENT_BINARY_DIR}/org.linkdeck.Service1.service
-    DESTINATION ${CMAKE_INSTALL_DATADIR}/dbus-1/services)
+# Resolve the final prefix at install time. CPack stages Debian binaries
+# under /usr even when the developer configured a /usr/local build.
+configure_file(packaging/deb/install-services.cmake.in
+    ${CMAKE_CURRENT_BINARY_DIR}/install-services.cmake @ONLY)
+install(SCRIPT ${CMAKE_CURRENT_BINARY_DIR}/install-services.cmake)
 install(FILES packaging/deb/linkdeck.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
 install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/linkdeck)
 install(FILES packaging/deb/copyright DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/linkdeck)
@@ -53,7 +51,8 @@ set(CPACK_PACKAGE_DESCRIPTION_SUMMARY
 set(CPACK_DEBIAN_FILE_NAME DEB-DEFAULT)
 set(CPACK_DEBIAN_PACKAGE_MAINTAINER "LinkDeck contributors")
 set(CPACK_DEBIAN_PACKAGE_SECTION utils)
+set(LINKDECK_QT_ABI "${Qt6_VERSION_MAJOR}.${Qt6_VERSION_MINOR}")
 set(CPACK_DEBIAN_PACKAGE_DEPENDS
-    "libc6, libstdc++6, libssl3t64, libqt6core6t64 (>= 6.10), libqt6concurrent6 (>= 6.10), libqt6dbus6 (>= 6.10), libqt6gui6 (>= 6.10), libqt6network6 (>= 6.10), libqt6qml6 (>= 6.10), libqt6quick6 (>= 6.10), libqt6sql6 (>= 6.10), libqt6widgets6 (>= 6.10), libqt6keychain1 (>= 0.15), libqrencode4, libqt6sql6-sqlite, qml6-module-qtquick, qml6-module-qtquick-layouts, qml6-module-qtquick-templates, qml6-module-qtquick-controls, qml6-module-qtquick-dialogs, qt6-qpa-plugins, qt6-svg-plugins, qml6-module-qtquick-effects, qml6-module-qtcore")
-set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "avahi-daemon, pipewire-bin, bluez-obexd")
+    "libc6, libstdc++6, libssl3t64, libqt6core6t64 (>= ${LINKDECK_QT_ABI}), libqt6concurrent6 (>= ${LINKDECK_QT_ABI}), libqt6dbus6 (>= ${LINKDECK_QT_ABI}), libqt6gui6 (>= ${LINKDECK_QT_ABI}), libqt6network6 (>= ${LINKDECK_QT_ABI}), libqt6qml6 (>= ${LINKDECK_QT_ABI}), libqt6quick6 (>= ${LINKDECK_QT_ABI}), libqt6sql6 (>= ${LINKDECK_QT_ABI}), libqt6widgets6 (>= ${LINKDECK_QT_ABI}), libqt6keychain1 (>= 0.15), libqrencode4, libqt6sql6-sqlite, qml6-module-qtquick, qml6-module-qtquick-window, qml6-module-qtquick-layouts, qml6-module-qtquick-templates, qml6-module-qtquick-controls, qml6-module-qtquick-dialogs, qt6-qpa-plugins, qt6-svg-plugins, qml6-module-qtquick-effects, qml6-module-qtcore")
+set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "avahi-daemon, pipewire-bin, bluez-obexd, gnome-keyring")
 include(CPack)

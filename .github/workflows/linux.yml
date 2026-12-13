@@ -18,9 +18,11 @@ jobs:
             qt6-base-dev qt6-declarative-dev qt6-tools-dev-tools \
             qtkeychain-qt6-dev libqt6sql6-sqlite \
             qml6-module-qtquick qml6-module-qtquick-layouts \
-            qml6-module-qtquick-templates dbus-bin dbus-daemon
+            qml6-module-qtquick-templates qml6-module-qtquick-window qml6-module-qtquick-controls \
+            qml6-module-qtcore qml6-module-qtquick-effects qml6-module-qtquick-dialogs \
+            qt6-svg-plugins qt6-qpa-plugins python3 dbus-bin dbus-daemon systemd desktop-file-utils
       - name: Configure
-        run: cmake -S . -B build -G Ninja
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
       - name: Build
         run: cmake --build build --parallel 2
       - name: Test
@@ -29,3 +31,8 @@ jobs:
         run: ctest --test-dir build --output-on-failure
       - name: Lint QML
         run: cmake --build build --target linkdeck_qmllint
+      - name: Install and verify the Ubuntu package
+        run: |
+          cpack --config build/CPackConfig.cmake -G DEB -B build/packages
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ./build/packages/linkdeck_*.deb
+          bash packaging/deb/verify-install.sh build/packages/linkdeck_*.deb

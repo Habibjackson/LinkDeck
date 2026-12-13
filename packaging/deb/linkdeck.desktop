@@ -4,6 +4,6 @@ Name=LinkDeck
 Comment=Connect a phone to this Linux desktop
 Exec=linkdeck
 Icon=phone
-Categories=Utility;Network;
+Categories=Utility;
 Terminal=false
 StartupNotify=true

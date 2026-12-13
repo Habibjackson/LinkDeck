@@ -71,6 +71,22 @@ connection detection alone does not pass that gate. iOS requires a Mac and
 physical iPhone. See [desktop communication](docs/desktop-communication.md)
 for setup, behavior, and the hardware verification record.
 
+## Install on Ubuntu 26.04
+
+Use a DEB built with Ubuntu’s Qt packages. From the folder containing the
+downloaded package, install it with APT so dependencies are resolved.
+
+```sh
+sudo apt install ./linkdeck_0.1.0_amd64.deb
+systemctl --user daemon-reload
+```
+
+Launch **LinkDeck** from Applications in your normal desktop session. The
+background service starts on demand. Unlock your login keyring if prompted.
+Install the companion APK on Android 10 or later and join the same Wi-Fi.
+Bluetooth is optional for pairing. Set it up separately for calls and SMS.
+Use **Settings → Start at login** if you want the background service at sign-in.
+
 ## Desktop build
 
 The tested host is Ubuntu 26.04 with Qt 6.10.2 and 6.11.1, GCC 15, and CMake 4.2. The
@@ -206,8 +222,10 @@ and changes the next login without stopping an active connection.
 An Ubuntu 26.04 DEB can be built with
 `cpack --config build/CPackConfig.cmake -G DEB`; it must be configured and built
 against the distribution's Qt 6.10 development packages, not the local Qt 6.11
-toolchain. The package has passed dependency resolution simulation, but clean
-installation and upgrade tests remain release work.
+toolchain. The Linux CI job builds and installs the DEB in its Ubuntu
+container. `packaging/deb/verify-install.sh` checks the installed launcher,
+service paths and D-Bus activation in an isolated desktop session. Upgrades
+and keyring prompts still need testing on a graphical desktop.
 
 ## Receiving files on Android
 
