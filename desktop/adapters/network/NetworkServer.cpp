@@ -658,35 +658,35 @@ void NetworkServer::onConnectionAvailable()
         connect(socket, &QSslSocket::bytesWritten, this,
             [this, socket](qint64) { pumpOutgoingFile(socket); });
         connect(socket, &QSslSocket::disconnected, this, [this, socket]() {
-            const Session session = m_sessions.value(socket);
-            const QString deviceId = session.deviceId;
-            const QString transferId = session.transferOffer.id;
+            const Session closed = m_sessions.value(socket);
+            const QString deviceId = closed.deviceId;
+            const QString transferId = closed.transferOffer.id;
             if (m_pendingSocket == socket)
                 clearInvitation();
             if (!transferId.isEmpty())
                 m_pendingTransfers.remove(transferId);
-            if (session.photoHashReserved)
-                m_photoHashesInProgress.remove(session.transferOffer.sha256);
-            if (session.transferAwaitingApproval || session.transferReceiving) {
-                if (session.transferOffer.purpose == QLatin1String("preview")) {
+            if (closed.photoHashReserved)
+                m_photoHashesInProgress.remove(closed.transferOffer.sha256);
+            if (closed.transferAwaitingApproval || closed.transferReceiving) {
+                if (closed.transferOffer.purpose == QLatin1String("preview")) {
                     if (m_preview && m_preview->id == transferId) {
                         m_preview->state = QStringLiteral("queued");
                         emit selectedMediaChanged();
                     }
                 } else {
-                    m_repository->updateTransfer(transferId, session.receiver
-                        ? session.receiver->confirmedBytes() : 0,
+                    m_repository->updateTransfer(transferId, closed.receiver
+                        ? closed.receiver->confirmedBytes() : 0,
                         QStringLiteral("interrupted"));
                 }
-                if (session.transferOffer.purpose == QLatin1String("photo")
-                    && !session.transferOffer.assetId.isEmpty()) {
-                    m_repository->updateSelectedMediaImport(session.deviceId, transferId,
+                if (closed.transferOffer.purpose == QLatin1String("photo")
+                    && !closed.transferOffer.assetId.isEmpty()) {
+                    m_repository->updateSelectedMediaImport(closed.deviceId, transferId,
                         QStringLiteral("queued"));
                     emit selectedMediaChanged();
                 }
             }
             m_sessions.remove(socket);
-            if (session.lastPhoneStatus >= 0 && !phoneState(deviceId).value(QStringLiteral("controlsReady")).toBool()
+            if (closed.lastPhoneStatus >= 0 && !phoneState(deviceId).value(QStringLiteral("controlsReady")).toBool()
                 && m_phoneCommands.remove(deviceId)) {
                 m_phoneControlErrors[deviceId] = QStringLiteral("The phone disconnected before confirming the change.");
             }
@@ -787,6 +787,41 @@ void NetworkServer::pumpOutgoingFile(QSslSocket *socket)
     }
 }
 
+NetworkServer::RequestHandler NetworkServer::requestHandler(const QString &operation)
+{
+    static const QHash<QString, RequestHandler> handlers{
+        {QStringLiteral("session.ping"), &NetworkServer::handleSessionPing},
+        {QStringLiteral("media.catalog.begin"), &NetworkServer::handleMediaCatalogBegin},
+        {QStringLiteral("media.catalog.end"), &NetworkServer::handleMediaCatalogEnd},
+        {QStringLiteral("media.catalog.clear"), &NetworkServer::handleMediaCatalogClear},
+        {QStringLiteral("media.catalog.upsert"), &NetworkServer::handleMediaCatalogUpsert},
+        {QStringLiteral("media.import.list"), &NetworkServer::handleMediaImportList},
+        {QStringLiteral("media.import.fail"), &NetworkServer::handleMediaImportFail},
+        {QStringLiteral("media.preview.list"), &NetworkServer::handleMediaPreviewList},
+        {QStringLiteral("media.preview.fail"), &NetworkServer::handleMediaPreviewFail},
+        {QStringLiteral("people.contacts.begin"), &NetworkServer::handleContactsBegin},
+        {QStringLiteral("people.contacts.batch"), &NetworkServer::handleContactsBatch},
+        {QStringLiteral("people.contacts.end"), &NetworkServer::handleContactsEnd},
+        {QStringLiteral("people.contacts.clear"), &NetworkServer::handleContactsClear},
+        {QStringLiteral("people.calls.replace"), &NetworkServer::handleCallsReplace},
+        {QStringLiteral("transfer.outgoing.list"), &NetworkServer::handleOutgoingFileList},
+        {QStringLiteral("transfer.outgoing.get"), &NetworkServer::handleOutgoingFileGet},
+        {QStringLiteral("transfer.outgoing.ack"), &NetworkServer::handleOutgoingFileAck},
+        {QStringLiteral("transfer.offer"), &NetworkServer::handleTransferOffer},
+        {QStringLiteral("transfer.finish"), &NetworkServer::handleTransferFinish},
+        {QStringLiteral("share.text"), &NetworkServer::handleShareText},
+        {QStringLiteral("share.outgoing.list"), &NetworkServer::handleOutgoingShareList},
+        {QStringLiteral("share.outgoing.ack"), &NetworkServer::handleOutgoingShareAck},
+    };
+    // Each of these families validates its own operation names so that an
+    // unknown member reports the family's error instead of a generic one.
+    if (operation.startsWith(QLatin1String("phone.")))
+        return &NetworkServer::handlePhoneRequest;
+    if (operation.startsWith(QLatin1String("notification.")))
+        return &NetworkServer::handleNotificationRequest;
+    return handlers.value(operation, nullptr);
+}
+
 void NetworkServer::handleFrame(QSslSocket *socket, const protocol::Envelope &frame)
 {
     auto it = m_sessions.find(socket);
@@ -800,46 +835,9 @@ void NetworkServer::handleFrame(QSslSocket *socket, const protocol::Envelope &fr
         socket->disconnectFromHost();
         return;
     }
-    if (!session.helloReceived && frame.kind == QLatin1String("request")
-        && frame.operation == QLatin1String("pair.begin")) {
-        const qint64 remaining = m_invitationDeadline.remainingTime();
-        if (m_token.size() != 16 || remaining <= 0 || m_pendingSocket) {
-            sendError(socket, frame.id, QStringLiteral("UNAUTHORIZED"), m_pendingSocket
-                    ? QStringLiteral("A phone is already waiting for approval on the desktop.")
-                    : QStringLiteral("Pairing invitation is unavailable. Create a new one on the desktop."));
-            socket->disconnectFromHost();
-            return;
-        }
-        const bool manual = frame.body.contains(QStringLiteral("manualToken"));
-        const QString encodedToken = frame.body.value(manual ? QStringLiteral("manualToken")
-                                                           : QStringLiteral("token")).toString();
-        const QByteArray submitted = QByteArray::fromBase64(encodedToken.toLatin1(),
-            QByteArray::Base64UrlEncoding | QByteArray::AbortOnBase64DecodingErrors);
-        const qsizetype tokenSize = manual ? 5 : m_token.size();
-        const QString name = frame.body.value(QStringLiteral("name")).toString();
-        const QString platform = frame.body.value(QStringLiteral("platform")).toString();
-        if (submitted.size() != tokenSize || (manual && frame.body.contains(QStringLiteral("token")))
-            || CRYPTO_memcmp(submitted.constData(), m_token.constData(), size_t(tokenSize)) != 0
-            || name.isEmpty() || name.size() > 80
-            || (platform != QLatin1String("android") && platform != QLatin1String("ios"))) {
-            sendError(socket, frame.id, QStringLiteral("UNAUTHORIZED"),
-                QStringLiteral("Invalid pairing invitation. Use the latest invitation shown on the desktop."));
-            socket->disconnectFromHost();
-            return;
-        }
-        m_pendingSocket = socket;
-        m_pendingRequestId = frame.id;
-        m_pendingName = name;
-        m_pendingPlatform = platform;
-        emit pendingPairingChanged();
-        QTimer::singleShot(int(remaining), Qt::PreciseTimer, socket, [this, socket]() {
-            if (m_pendingSocket == socket) {
-                sendError(socket, m_pendingRequestId, QStringLiteral("RETRY_LATER"),
-                    QStringLiteral("Pairing approval expired. Create a new invitation on the desktop."));
-                clearInvitation();
-                socket->disconnectFromHost();
-            }
-        });
+    const bool request = frame.kind == QLatin1String("request");
+    if (!session.helloReceived && request && frame.operation == QLatin1String("pair.begin")) {
+        handlePairBegin(socket, frame);
         return;
     }
     if (!session.authenticated) {
@@ -848,1027 +846,65 @@ void NetworkServer::handleFrame(QSslSocket *socket, const protocol::Envelope &fr
         socket->disconnectFromHost();
         return;
     }
-    if (session.helloReceived && frame.kind == QLatin1String("request")
-        && frame.operation.startsWith(QLatin1String("phone."))) {
-        if (!session.capabilities.contains(QStringLiteral("phone.controls"))) {
-            sendError(socket, frame.id, QStringLiteral("CAPABILITY_UNAVAILABLE"), QStringLiteral("Phone controls unavailable"));
+    if (session.helloReceived && request) {
+        if (const RequestHandler handler = requestHandler(frame.operation)) {
+            (this->*handler)(socket, session, frame);
             return;
         }
-        QJsonObject body;
-        if (frame.operation == QLatin1String("phone.status")) {
-            QJsonObject status;
-            const QStringList flags{QStringLiteral("dnd"), QStringLiteral("dndOwned"),
-                QStringLiteral("policyAccess"), QStringLiteral("mediaEnabled"), QStringLiteral("mediaAccess"),
-                QStringLiteral("mediaActive"), QStringLiteral("mediaPlaying"), QStringLiteral("ringing")};
-            bool valid = true;
-            for (const QString &key : flags) {
-                valid &= frame.body.value(key).isBool();
-                status.insert(key, frame.body.value(key));
-            }
-            const auto battery = frame.body.value(QStringLiteral("battery"));
-            const QString sound = frame.body.value(QStringLiteral("sound")).toString();
-            valid &= battery.isDouble() && battery.toDouble() == battery.toInt(-2)
-                && battery.toInt(-2) >= -1 && battery.toInt(-2) <= 100;
-            valid &= QStringList{QStringLiteral("normal"), QStringLiteral("vibrate"), QStringLiteral("silent")}.contains(sound);
-            status.insert(QStringLiteral("battery"), battery);
-            status.insert(QStringLiteral("sound"), sound);
-            for (const QString &key : {QStringLiteral("mediaTitle"), QStringLiteral("mediaArtist")}) {
-                const auto text = frame.body.value(key);
-                valid &= text.isString() && text.toString().size() <= 160;
-                status.insert(key, text);
-            }
-            for (const auto &key : {QStringLiteral("syncing"), QStringLiteral("syncError")}) {
-                const auto value = frame.body.value(key);
-                if (value.isUndefined()) continue;
-                valid &= key == QLatin1String("syncing") ? value.isBool() : value.isString() && value.toString().size() <= 200;
-                status.insert(key, value);
-            }
-            const auto syncVersion = frame.body.value(QStringLiteral("syncVersion"));
-            if (!syncVersion.isUndefined()) {
-                valid &= syncVersion.isString() && (syncVersion.toString().isEmpty() || !QUuid(syncVersion.toString()).isNull());
-                status.insert(QStringLiteral("syncVersion"), syncVersion);
-            }
-            const auto wallpaperState = frame.body.value(QStringLiteral("wallpaperState"));
-            if (!wallpaperState.isUndefined()) {
-                const QString state = wallpaperState.toString();
-                const auto encoded = frame.body.value(QStringLiteral("wallpaperJpeg"));
-                valid &= wallpaperState.isString() && QStringList{QStringLiteral("off"), QStringLiteral("permission"),
-                    QStringLiteral("ready"), QStringLiteral("live"), QStringLiteral("unavailable")}.contains(state);
-                valid &= encoded.isString() && encoded.toString().size() <= 32768;
-                QString url;
-                if (state == QLatin1String("ready") && valid) {
-                    const QByteArray jpeg = QByteArray::fromBase64(encoded.toString().toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
-                    QBuffer buffer; buffer.setData(jpeg); buffer.open(QIODevice::ReadOnly);
-                    QImageReader reader(&buffer, "jpeg");
-                    const auto size = reader.size();
-                    valid &= !jpeg.isEmpty() && jpeg.size() <= 24576 && size.width() > 0 && size.height() > 0
-                        && size.width() <= 256 && size.height() <= 512;
-                    if (valid) valid &= !reader.read().isNull();
-                    if (valid) url = QStringLiteral("data:image/jpeg;base64,") + QString::fromLatin1(jpeg.toBase64());
-                } else valid &= encoded.toString().isEmpty();
-                status.insert(QStringLiteral("wallpaperState"), state);
-                status.insert(QStringLiteral("wallpaperUrl"), url);
-            }
-            if (!valid) {
-                sendError(socket, frame.id, QStringLiteral("INVALID_REQUEST"), QStringLiteral("Invalid phone state"));
-                return;
-            }
-            if (!m_repository->savePhoneStatus(session.deviceId, status.toVariantMap())) {
-                sendError(socket, frame.id, QStringLiteral("RETRY_LATER"), QStringLiteral("Cannot save phone state"));
-                return;
-            }
-            session.lastPhoneStatus = m_clock.elapsed();
-            m_repository->updateLastSeen(session.deviceId);
-            QJsonArray commands;
-            auto command = m_phoneCommands.find(session.deviceId);
-            if (command != m_phoneCommands.end() && !command->delivered
-                && m_clock.elapsed() - command->createdAt <= 15000) {
-                commands.append(QJsonObject{{QStringLiteral("id"), command->id},
-                    {QStringLiteral("action"), command->action}, {QStringLiteral("value"), command->value}});
-                command->delivered = true;
-            }
-            body.insert(QStringLiteral("commands"), commands);
-        } else if (frame.operation == QLatin1String("phone.control.result")) {
-            const auto command = m_phoneCommands.constFind(session.deviceId);
-            if (command == m_phoneCommands.cend() || !command->delivered
-                || command->id != frame.body.value(QStringLiteral("id")).toString()
-                || !frame.body.value(QStringLiteral("error")).isString()
-                || frame.body.value(QStringLiteral("error")).toString().size() > 200) {
-                sendError(socket, frame.id, QStringLiteral("INVALID_REQUEST"), QStringLiteral("Unknown phone control"));
-                return;
-            }
-            m_phoneControlErrors[session.deviceId] = frame.body.value(QStringLiteral("error")).toString();
-            m_phoneCommands.remove(session.deviceId);
-        } else {
-            sendError(socket, frame.id, QStringLiteral("INVALID_REQUEST"), QStringLiteral("Unknown phone operation"));
-            return;
-        }
-        protocol::Envelope response;
-        response.kind = QStringLiteral("response");
-        response.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-        response.requestId = frame.id;
-        response.body = body;
-        send(socket, response);
-        emit devicesChanged();
-        return;
-    }
-    if (session.helloReceived && frame.kind == QLatin1String("request")
-        && frame.operation == QLatin1String("session.ping")) {
-        m_repository->updateLastSeen(session.deviceId);
-        protocol::Envelope response;
-        response.kind = QStringLiteral("response");
-        response.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-        response.requestId = frame.id;
-        send(socket, response);
-        return;
-    }
-    const auto acknowledge = [this, socket, &frame](const QJsonObject &body = {}) {
-        protocol::Envelope response;
-        response.kind = QStringLiteral("response");
-        response.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-        response.requestId = frame.id;
-        response.body = body;
-        send(socket, response);
-    };
-    if (session.helloReceived && frame.kind == QLatin1String("request")
-        && frame.operation == QLatin1String("media.catalog.begin")) {
-        if (!session.capabilities.contains(QStringLiteral("media.selected"))) {
-            sendError(socket, frame.id, QStringLiteral("CAPABILITY_UNAVAILABLE"),
-                QStringLiteral("Phone media browsing is unavailable"));
-            return;
-        }
-        session.mediaSnapshotId = QUuid::createUuid().toString(QUuid::WithoutBraces);
-        session.mediaUpdates = 0;
-        acknowledge({{QStringLiteral("snapshotId"), session.mediaSnapshotId}});
-        return;
-    }
-    if (session.helloReceived && frame.kind == QLatin1String("request")
-        && frame.operation == QLatin1String("media.catalog.end")) {
-        if (session.mediaSnapshotId.isEmpty() || frame.body.value(
-                QStringLiteral("snapshotId")).toString() != session.mediaSnapshotId) {
-            sendError(socket, frame.id, QStringLiteral("INVALID_REQUEST"),
-                QStringLiteral("Unknown media snapshot"));
-            return;
-        }
-        if (!m_repository->finishSelectedMediaSnapshot(session.deviceId,
-                session.mediaSnapshotId)) {
-            sendError(socket, frame.id, QStringLiteral("RETRY_LATER"),
-                QStringLiteral("Cannot finish media snapshot"));
-            return;
-        }
-        session.mediaSnapshotId.clear();
-        acknowledge();
-        emit selectedMediaChanged();
-        return;
-    }
-    if (session.helloReceived && frame.kind == QLatin1String("request")
-        && frame.operation == QLatin1String("media.catalog.clear")) {
-        if (!session.capabilities.contains(QStringLiteral("media.selected"))) {
-            sendError(socket, frame.id, QStringLiteral("CAPABILITY_UNAVAILABLE"),
-                QStringLiteral("Selected media browsing is unavailable"));
-            return;
-        }
-        if (!clearSelectedMedia(session.deviceId)) {
-            sendError(socket, frame.id, QStringLiteral("RETRY_LATER"),
-                QStringLiteral("Cannot clear selected media"));
-            return;
-        }
-        session.mediaSnapshotId.clear();
-        protocol::Envelope response;
-        response.kind = QStringLiteral("response");
-        response.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-        response.requestId = frame.id;
-        send(socket, response);
-        return;
-    }
-    if (session.helloReceived && frame.kind == QLatin1String("request")
-        && frame.operation == QLatin1String("media.catalog.upsert")) {
-        if (!session.capabilities.contains(QStringLiteral("media.selected"))) {
-            sendError(socket, frame.id, QStringLiteral("CAPABILITY_UNAVAILABLE"),
-                QStringLiteral("Selected media browsing is unavailable"));
-            return;
-        }
-        const QString assetId = frame.body.value(QStringLiteral("assetId")).toString();
-        const QString name = frame.body.value(QStringLiteral("fileName")).toString();
-        const QString mime = frame.body.value(QStringLiteral("mime")).toString();
-        const QJsonValue sizeValue = frame.body.value(QStringLiteral("size"));
-        const double size = sizeValue.toDouble(-1);
-        const QString captureDate = frame.body.value(QStringLiteral("captureDate")).toString();
-        const QByteArray encoded = frame.body.value(QStringLiteral("thumbnailJpeg"))
-            .toString().toLatin1();
-        const QByteArray thumbnail = QByteArray::fromBase64(encoded,
-            QByteArray::AbortOnBase64DecodingErrors);
-        const QDate date = QDate::fromString(captureDate, Qt::ISODate);
-        const bool validName = !name.isEmpty() && name != QLatin1String(".")
-            && name != QLatin1String("..") && name.toUtf8().size() <= 240
-            && !name.contains(QLatin1Char('/')) && !name.contains(QLatin1Char('\\'))
-            && std::all_of(name.cbegin(), name.cend(), [](QChar ch) {
-                return ch.isPrint();
-            });
-        bool validThumbnail = encoded.isEmpty();
-        if (!encoded.isEmpty() && thumbnail.size() <= 32768 && !thumbnail.isEmpty()) {
-            QBuffer buffer;
-            buffer.setData(thumbnail);
-            buffer.open(QIODevice::ReadOnly);
-            QImageReader reader(&buffer, "jpeg");
-            const QSize dimensions = reader.size();
-            validThumbnail = dimensions.isValid() && dimensions.width() <= 320
-                && dimensions.height() <= 320 && !reader.read().isNull();
-        }
-        if (QUuid::fromString(assetId).toString(QUuid::WithoutBraces) != assetId
-            || !validName || !(mime.startsWith(QLatin1String("image/"))
-                || mime.startsWith(QLatin1String("video/")))
-            || mime.size() > 80 || !sizeValue.isDouble() || size < 0
-            || size > 100000000000.0 || size != double(qint64(size))
-            || (!captureDate.isEmpty() && !date.isValid())
-            || !validThumbnail) {
-            sendError(socket, frame.id, QStringLiteral("INVALID_REQUEST"),
-                QStringLiteral("Invalid selected media metadata"));
-            return;
-        }
-        if (!m_repository->upsertSelectedMedia({session.deviceId, assetId,
-                name, mime, qint64(size), captureDate, thumbnail, {}},
-                session.mediaSnapshotId)) {
-            sendError(socket, frame.id, QStringLiteral("RETRY_LATER"),
-                QStringLiteral("Cannot save selected media"));
-            return;
-        }
-        protocol::Envelope response;
-        response.kind = QStringLiteral("response");
-        response.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-        response.requestId = frame.id;
-        send(socket, response);
-        if (session.mediaSnapshotId.isEmpty() || ++session.mediaUpdates % 25 == 0) emit selectedMediaChanged();
-        return;
-    }
-    if (session.helloReceived && frame.kind == QLatin1String("request")
-        && frame.operation == QLatin1String("people.contacts.begin")) {
-        if (!session.capabilities.contains(QStringLiteral("people.contacts"))) {
-            sendError(socket, frame.id, QStringLiteral("CAPABILITY_UNAVAILABLE"),
-                QStringLiteral("Phone contacts are unavailable"));
-            return;
-        }
-        session.contactsSnapshotId = QUuid::createUuid().toString(QUuid::WithoutBraces);
-        acknowledge({{QStringLiteral("snapshotId"), session.contactsSnapshotId}});
-        return;
-    }
-    if (session.helloReceived && frame.kind == QLatin1String("request")
-        && frame.operation == QLatin1String("people.contacts.batch")) {
-        const QJsonValue itemsValue = frame.body.value(QStringLiteral("items"));
-        if (session.contactsSnapshotId.isEmpty() || frame.body.value(
-                QStringLiteral("snapshotId")).toString() != session.contactsSnapshotId
-            || !itemsValue.isArray() || itemsValue.toArray().size() > 20) {
-            sendError(socket, frame.id, QStringLiteral("INVALID_REQUEST"),
-                QStringLiteral("Invalid contact batch"));
-            return;
-        }
-        static const QRegularExpression numericId(QStringLiteral("^[0-9]{1,20}$"));
-        QList<PhoneContact> contacts;
-        for (const QJsonValue &value : itemsValue.toArray()) {
-            const QJsonObject item = value.toObject();
-            const QString id = item.value(QStringLiteral("id")).toString();
-            const QString name = item.value(QStringLiteral("name")).toString();
-            const QJsonValue numbersValue = item.value(QStringLiteral("numbers"));
-            if (!value.isObject() || !numericId.match(id).hasMatch()
-                || name.isEmpty() || name.size() > 256 || name.toUtf8().size() > 1024
-                || !numbersValue.isArray() || numbersValue.toArray().size() > 10) {
-                sendError(socket, frame.id, QStringLiteral("INVALID_REQUEST"),
-                    QStringLiteral("Invalid contact"));
-                return;
-            }
-            QStringList numbers;
-            for (const QJsonValue &number : numbersValue.toArray()) {
-                if (!number.isString() || number.toString().isEmpty()
-                    || number.toString().size() > 64) {
-                    sendError(socket, frame.id, QStringLiteral("INVALID_REQUEST"),
-                        QStringLiteral("Invalid phone number"));
-                    return;
-                }
-                numbers.append(number.toString());
-            }
-            const auto photoValue = item.value(QStringLiteral("photoPng"));
-            const QString encodedPhoto = photoValue.toString();
-            QByteArray photo;
-            bool validPhoto = photoValue.isUndefined() || (photoValue.isString() && encodedPhoto.isEmpty());
-            if (photoValue.isString() && !encodedPhoto.isEmpty() && encodedPhoto.size() <= 43692) {
-                photo = QByteArray::fromBase64(encodedPhoto.toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
-                QBuffer buffer(&photo);
-                buffer.open(QIODevice::ReadOnly);
-                QImageReader reader(&buffer, "png");
-                const QSize size = reader.size();
-                validPhoto = !photo.isEmpty() && photo.size() <= 32768
-                    && size.width() > 0 && size.height() > 0 && size.width() <= 192 && size.height() <= 192
-                    && !reader.read().isNull();
-            }
-            if (!validPhoto) {
-                sendError(socket, frame.id, QStringLiteral("INVALID_REQUEST"), QStringLiteral("Invalid contact photo"));
-                return;
-            }
-            contacts.append({session.deviceId, id, name, numbers, photo});
-        }
-        if (!m_repository->upsertPhoneContacts(session.deviceId,
-                session.contactsSnapshotId, contacts)) {
-            sendError(socket, frame.id, QStringLiteral("RETRY_LATER"),
-                QStringLiteral("Cannot save contacts"));
-            return;
-        }
-        acknowledge();
-        return;
-    }
-    if (session.helloReceived && frame.kind == QLatin1String("request")
-        && frame.operation == QLatin1String("people.contacts.end")) {
-        if (session.contactsSnapshotId.isEmpty() || frame.body.value(
-                QStringLiteral("snapshotId")).toString() != session.contactsSnapshotId) {
-            sendError(socket, frame.id, QStringLiteral("INVALID_REQUEST"),
-                QStringLiteral("Unknown contact snapshot"));
-            return;
-        }
-        if (!m_repository->finishPhoneContactsSnapshot(session.deviceId,
-                session.contactsSnapshotId)) {
-            sendError(socket, frame.id, QStringLiteral("RETRY_LATER"),
-                QStringLiteral("Cannot finish contact snapshot"));
-            return;
-        }
-        session.contactsSnapshotId.clear();
-        acknowledge();
-        emit phonePeopleChanged();
-        return;
-    }
-    if (session.helloReceived && frame.kind == QLatin1String("request")
-        && frame.operation == QLatin1String("people.contacts.clear")) {
-        if (!session.capabilities.contains(QStringLiteral("people.contacts"))
-            || !m_repository->clearPhoneContacts(session.deviceId)) {
-            sendError(socket, frame.id, QStringLiteral("RETRY_LATER"),
-                QStringLiteral("Cannot clear contacts"));
-            return;
-        }
-        session.contactsSnapshotId.clear();
-        acknowledge();
-        emit phonePeopleChanged();
-        return;
-    }
-    if (session.helloReceived && frame.kind == QLatin1String("request")
-        && frame.operation == QLatin1String("people.calls.replace")) {
-        const QJsonValue itemsValue = frame.body.value(QStringLiteral("items"));
-        if (!session.capabilities.contains(QStringLiteral("people.calls"))
-            || !itemsValue.isArray() || itemsValue.toArray().size() > 100) {
-            sendError(socket, frame.id, QStringLiteral("INVALID_REQUEST"),
-                QStringLiteral("Invalid recent calls"));
-            return;
-        }
-        static const QRegularExpression numericId(QStringLiteral("^[0-9]{1,20}$"));
-        QList<RecentPhoneCall> calls;
-        for (const QJsonValue &value : itemsValue.toArray()) {
-            const QJsonObject item = value.toObject();
-            const QString id = item.value(QStringLiteral("id")).toString();
-            const QString name = item.value(QStringLiteral("name")).toString();
-            const QString number = item.value(QStringLiteral("number")).toString();
-            const QString type = item.value(QStringLiteral("type")).toString();
-            const QJsonValue atValue = item.value(QStringLiteral("atMs"));
-            const double atMs = atValue.toDouble(-1);
-            if (!value.isObject() || !numericId.match(id).hasMatch()
-                || name.size() > 256 || number.size() > 64
-                || (type != QLatin1String("incoming")
-                    && type != QLatin1String("outgoing")
-                    && type != QLatin1String("missed")
-                    && type != QLatin1String("other"))
-                || !atValue.isDouble() || atMs < 0 || atMs > 9007199254740991.0
-                || atMs != double(qint64(atMs))) {
-                sendError(socket, frame.id, QStringLiteral("INVALID_REQUEST"),
-                    QStringLiteral("Invalid call record"));
-                return;
-            }
-            calls.append({session.deviceId, id, name, number, type, qint64(atMs)});
-        }
-        if (!m_repository->replaceRecentPhoneCalls(session.deviceId, calls)) {
-            sendError(socket, frame.id, QStringLiteral("RETRY_LATER"),
-                QStringLiteral("Cannot save recent calls"));
-            return;
-        }
-        acknowledge();
-        emit phonePeopleChanged();
-        return;
-    }
-    if (session.helloReceived && frame.kind == QLatin1String("request")
-        && frame.operation == QLatin1String("media.import.list")) {
-        if (!session.capabilities.contains(QStringLiteral("media.selected"))
-            || !session.capabilities.contains(QStringLiteral("transfer.send"))) {
-            sendError(socket, frame.id, QStringLiteral("CAPABILITY_UNAVAILABLE"),
-                QStringLiteral("Selected media import is unavailable"));
-            return;
-        }
-        QJsonArray requests;
-        for (const SelectedMediaImportRequest &item
-            : m_repository->selectedMediaImportRequests(session.deviceId)) {
-            requests.append(QJsonObject{{QStringLiteral("id"), item.id},
-                {QStringLiteral("assetId"), item.assetId}});
-        }
-        protocol::Envelope response;
-        response.kind = QStringLiteral("response");
-        response.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-        response.requestId = frame.id;
-        response.body = {{QStringLiteral("requests"), requests}};
-        send(socket, response);
-        return;
-    }
-    if (session.helloReceived && frame.kind == QLatin1String("request")
-        && frame.operation == QLatin1String("media.import.fail")) {
-        if (!session.capabilities.contains(QStringLiteral("media.selected"))) {
-            sendError(socket, frame.id, QStringLiteral("CAPABILITY_UNAVAILABLE"),
-                QStringLiteral("Selected media import is unavailable"));
-            return;
-        }
-        const QString id = frame.body.value(QStringLiteral("id")).toString();
-        const QString code = frame.body.value(QStringLiteral("code")).toString();
-        if ((code != QLatin1String("NOT_FOUND")
-                && code != QLatin1String("PERMISSION_DENIED"))
-            || !m_repository->failQueuedSelectedMediaImport(session.deviceId, id,
-                code)) {
-            sendError(socket, frame.id, QStringLiteral("INVALID_REQUEST"),
-                QStringLiteral("Unknown selected media import"));
-            return;
-        }
-        protocol::Envelope response;
-        response.kind = QStringLiteral("response");
-        response.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-        response.requestId = frame.id;
-        send(socket, response);
-        emit selectedMediaChanged();
-        return;
-    }
-    if (session.helloReceived && frame.kind == QLatin1String("request")
-        && frame.operation == QLatin1String("media.preview.list")) {
-        if (!session.capabilities.contains(QStringLiteral("media.selected"))
-            || !session.capabilities.contains(QStringLiteral("transfer.send"))
-            || !session.capabilities.contains(QStringLiteral("media.preview"))) {
-            sendError(socket, frame.id, QStringLiteral("CAPABILITY_UNAVAILABLE"),
-                QStringLiteral("Selected media preview is unavailable"));
-            return;
-        }
-        QJsonArray requests;
-        if (m_preview && m_preview->deviceId == session.deviceId
-            && m_preview->state == QLatin1String("queued")) {
-            requests.append(QJsonObject{{QStringLiteral("id"), m_preview->id},
-                {QStringLiteral("assetId"), m_preview->assetId}});
-        }
-        protocol::Envelope response;
-        response.kind = QStringLiteral("response");
-        response.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-        response.requestId = frame.id;
-        response.body = {{QStringLiteral("requests"), requests}};
-        send(socket, response);
-        return;
-    }
-    if (session.helloReceived && frame.kind == QLatin1String("request")
-        && frame.operation == QLatin1String("media.preview.fail")) {
-        if (!session.capabilities.contains(QStringLiteral("media.selected"))
-            || !session.capabilities.contains(QStringLiteral("media.preview"))) {
-            sendError(socket, frame.id, QStringLiteral("CAPABILITY_UNAVAILABLE"),
-                QStringLiteral("Selected media preview is unavailable"));
-            return;
-        }
-        const QString id = frame.body.value(QStringLiteral("id")).toString();
-        const QString code = frame.body.value(QStringLiteral("code")).toString();
-        if (!m_preview || m_preview->deviceId != session.deviceId
-            || m_preview->id != id || m_preview->state != QLatin1String("queued")
-            || (code != QLatin1String("NOT_FOUND")
-                && code != QLatin1String("PERMISSION_DENIED")
-                && code != QLatin1String("SIZE_LIMIT"))) {
-            sendError(socket, frame.id, QStringLiteral("INVALID_REQUEST"),
-                QStringLiteral("Unknown selected media preview"));
-            return;
-        }
-        m_preview->state = QStringLiteral("failed");
-        m_preview->errorCode = code;
-        protocol::Envelope response;
-        response.kind = QStringLiteral("response");
-        response.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-        response.requestId = frame.id;
-        send(socket, response);
-        emit selectedMediaChanged();
-        return;
-    }
-    if (session.helloReceived && frame.kind == QLatin1String("request")
-        && frame.operation == QLatin1String("transfer.outgoing.list")) {
-        if (!session.capabilities.contains(QStringLiteral("transfer.receive"))) {
-            sendError(socket, frame.id, QStringLiteral("CAPABILITY_UNAVAILABLE"),
-                QStringLiteral("This device cannot receive files"));
-            return;
-        }
-        QJsonArray items;
-        for (const OutgoingFile &file : m_repository->outgoingFiles(session.deviceId)) {
-            items.append(QJsonObject{
-                {QStringLiteral("id"), file.id},
-                {QStringLiteral("fileName"), file.fileName},
-                {QStringLiteral("size"), double(file.size)},
-                {QStringLiteral("sha256"), file.sha256}});
-        }
-        protocol::Envelope response;
-        response.kind = QStringLiteral("response");
-        response.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-        response.requestId = frame.id;
-        response.body = {{QStringLiteral("items"), items}};
-        send(socket, response);
-        return;
-    }
-    if (session.helloReceived && frame.kind == QLatin1String("request")
-        && frame.operation == QLatin1String("transfer.outgoing.get")) {
-        if (!session.capabilities.contains(QStringLiteral("transfer.receive"))) {
-            sendError(socket, frame.id, QStringLiteral("CAPABILITY_UNAVAILABLE"),
-                QStringLiteral("This device cannot receive files"));
-            return;
-        }
-        const QString fileId = frame.body.value(QStringLiteral("fileId")).toString();
-        const auto file = m_repository->outgoingFile(session.deviceId, fileId);
-        const QJsonValue offsetValue = frame.body.value(QStringLiteral("offset"));
-        const double offsetNumber = offsetValue.toDouble(-1);
-        int activeSenders = 0;
-        for (const Session &active : m_sessions) {
-            if (active.outgoingSource)
-                ++activeSenders;
-        }
-        if (!file || !offsetValue.isDouble() || offsetNumber < 0
-            || offsetNumber > double(file->size)
-            || offsetNumber != double(qint64(offsetNumber)) || session.outgoingSource) {
-            sendError(socket, frame.id, QStringLiteral("INVALID_REQUEST"),
-                QStringLiteral("Unknown file or invalid resume offset"));
-            return;
-        }
-        if (activeSenders >= 2) {
-            sendError(socket, frame.id, QStringLiteral("BUSY"),
-                QStringLiteral("Too many active outgoing transfers"));
-            return;
-        }
-        const QFileInfo info(file->path);
-        if (!info.isFile() || info.isSymLink() || !info.isReadable()
-            || info.size() != file->size
-            || info.lastModified().toMSecsSinceEpoch() != file->modifiedMs) {
-            sendError(socket, frame.id, QStringLiteral("CONFLICT"),
-                QStringLiteral("Desktop source changed; queue it again"));
-            return;
-        }
-        const QByteArray sourcePath = QFile::encodeName(file->path);
-        const int descriptor = ::open(sourcePath.constData(),
-            O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
-        struct stat openedInfo {};
-        const QString openedPath = descriptor >= 0
-            ? QFileInfo(QStringLiteral("/proc/self/fd/%1").arg(descriptor)).symLinkTarget()
-            : QString();
-        const bool unchanged = descriptor >= 0 && ::fstat(descriptor, &openedInfo) == 0
-            && S_ISREG(openedInfo.st_mode) && openedInfo.st_size == file->size
-            && qint64(openedInfo.st_mtim.tv_sec) * 1000
-                + openedInfo.st_mtim.tv_nsec / 1000000 == file->modifiedMs
-            && openedPath == file->path;
-        if (!unchanged) {
-            if (descriptor >= 0)
-                ::close(descriptor);
-            sendError(socket, frame.id, QStringLiteral("CONFLICT"),
-                QStringLiteral("Desktop source changed; queue it again"));
-            return;
-        }
-        const auto source = QSharedPointer<QFile>::create(file->path);
-        if (!source->open(descriptor, QIODevice::ReadOnly, QFileDevice::AutoCloseHandle)) {
-            ::close(descriptor);
-            sendError(socket, frame.id, QStringLiteral("RETRY_LATER"),
-                QStringLiteral("Cannot read desktop source"));
-            return;
-        }
-        if (source->size() != file->size
-            || !source->seek(qint64(offsetNumber))) {
-            sendError(socket, frame.id, QStringLiteral("RETRY_LATER"),
-                QStringLiteral("Cannot read desktop source"));
-            return;
-        }
-        session.outgoingSource = source;
-        session.outgoingFileId = fileId;
-        session.outgoingRemaining = file->size - qint64(offsetNumber);
-        protocol::Envelope response;
-        response.kind = QStringLiteral("response");
-        response.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-        response.requestId = frame.id;
-        response.body = {{QStringLiteral("fileId"), fileId},
-            {QStringLiteral("offset"), offsetNumber},
-            {QStringLiteral("size"), double(file->size)},
-            {QStringLiteral("sha256"), file->sha256}};
-        send(socket, response);
-        QTimer::singleShot(0, this, [this, socket]() { pumpOutgoingFile(socket); });
-        return;
-    }
-    if (session.helloReceived && frame.kind == QLatin1String("request")
-        && frame.operation == QLatin1String("transfer.outgoing.ack")) {
-        if (!session.capabilities.contains(QStringLiteral("transfer.receive"))) {
-            sendError(socket, frame.id, QStringLiteral("CAPABILITY_UNAVAILABLE"),
-                QStringLiteral("This device cannot receive files"));
-            return;
-        }
-        const QString fileId = frame.body.value(QStringLiteral("fileId")).toString();
-        if (!m_repository->removeOutgoingFile(session.deviceId, fileId)) {
-            sendError(socket, frame.id, QStringLiteral("NOT_FOUND"),
-                QStringLiteral("Queued file is unavailable"));
-            return;
-        }
-        protocol::Envelope response;
-        response.kind = QStringLiteral("response");
-        response.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-        response.requestId = frame.id;
-        send(socket, response);
-        emit outgoingFilesChanged();
-        return;
-    }
-    if (session.helloReceived && frame.kind == QLatin1String("request")
-        && frame.operation == QLatin1String("transfer.offer")) {
-        if (!session.capabilities.contains(QStringLiteral("transfer.send"))) {
-            sendError(socket, frame.id, QStringLiteral("CAPABILITY_UNAVAILABLE"),
-                QStringLiteral("This device cannot send files"));
-            return;
-        }
-        const QString transferId = frame.body.value(QStringLiteral("transferId")).toString();
-        const QJsonValue sizeValue = frame.body.value(QStringLiteral("size"));
-        const double size = sizeValue.toDouble(-1);
-        FileOffer offer{transferId,
-            frame.body.value(QStringLiteral("fileName")).toString(),
-            sizeValue.isDouble() && size >= 0 && size <= 100000000000.0
-                ? qint64(size) : -1,
-            frame.body.value(QStringLiteral("sha256")).toString(), session.deviceId,
-            frame.body.value(QStringLiteral("purpose")).toString(QStringLiteral("file")),
-            frame.body.value(QStringLiteral("captureDate")).toString(),
-            frame.body.value(QStringLiteral("assetId")).toString()};
-        const QDate captureDate = QDate::fromString(offer.captureDate,
-            QStringLiteral("yyyy-MM-dd"));
-        int activeCount = 0;
-        for (const Session &active : m_sessions) {
-            if (active.transferAwaitingApproval || active.transferReceiving)
-                ++activeCount;
-        }
-        if (!SafeFileReceiver::validOffer(offer) || size != double(offer.size)
-            || (offer.purpose == QLatin1String("photo")
-                && (!captureDate.isValid() || captureDate.year() < 2000
-                    || captureDate > QDate::currentDate().addDays(1)))
-            || (offer.purpose == QLatin1String("preview")
-                && (!session.capabilities.contains(QStringLiteral("media.preview"))
-                    || offer.size > 64 * 1024 * 1024
-                    || !m_preview || m_preview->deviceId != session.deviceId
-                    || m_preview->id != offer.id
-                    || m_preview->assetId != offer.assetId
-                    || m_preview->state != QLatin1String("queued")
-                    || !m_repository->hasSelectedMedia(session.deviceId,
-                        offer.assetId)))
-            || !session.transferOffer.id.isEmpty()
-            || (!offer.assetId.isEmpty()
-                && offer.purpose != QLatin1String("preview")
-                && (offer.purpose != QLatin1String("photo")
-                    || !m_repository->isSelectedMediaImportRequested(session.deviceId,
-                        offer.id, offer.assetId)))
-            || (offer.purpose == QLatin1String("preview")
-                && offer.assetId.isEmpty())) {
-            sendError(socket, frame.id, QStringLiteral("INVALID_REQUEST"),
-                QStringLiteral("Invalid file offer"));
-            return;
-        }
-        if (offer.purpose == QLatin1String("photo")
-            && m_repository->hasImportedHash(offer.sha256)) {
-            if (!offer.assetId.isEmpty()) {
-                m_repository->updateSelectedMediaImport(session.deviceId, offer.id,
-                    QStringLiteral("failed"), QStringLiteral("CONFLICT"));
-                emit selectedMediaChanged();
-            }
-            sendError(socket, frame.id, QStringLiteral("CONFLICT"),
-                QStringLiteral("This photo was already imported"));
-            return;
-        }
-        if (activeCount >= 2 || m_pendingTransfers.contains(offer.id)) {
-            sendError(socket, frame.id, QStringLiteral("BUSY"),
-                QStringLiteral("Too many incoming file offers"));
-            return;
-        }
-        for (const Session &active : m_sessions) {
-            if (active.transferOffer.id == offer.id) {
-                sendError(socket, frame.id, QStringLiteral("CONFLICT"),
-                    QStringLiteral("Transfer ID is already in use"));
-                return;
-            }
-        }
-        const TransferOfferResult recorded = offer.purpose == QLatin1String("preview")
-            ? TransferOfferResult::Accepted
-            : m_repository->recordIncomingOffer(
-                {offer.id, session.deviceId, offer.fileName, offer.size, offer.sha256});
-        if (recorded != TransferOfferResult::Accepted) {
-            sendError(socket, frame.id,
-                recorded == TransferOfferResult::Error
-                    ? QStringLiteral("RETRY_LATER") : QStringLiteral("CONFLICT"),
-                recorded == TransferOfferResult::AlreadyCompleted
-                    ? QStringLiteral("Transfer already completed")
-                    : QStringLiteral("Transfer cannot be accepted"));
-            return;
-        }
-        session.transferOffer = offer;
-        session.transferRequestId = frame.id;
-        session.transferAwaitingApproval = true;
-        m_pendingTransfers.insert(offer.id, socket);
-        emit transfersChanged();
-        QTimer::singleShot(120000, socket, [this, transferId, socket]() {
-            if (m_pendingTransfers.value(transferId) == socket)
-                rejectTransfer(transferId);
-        });
-        if (!offer.assetId.isEmpty()) {
-            QString destination;
-            if (offer.purpose == QLatin1String("preview")) {
-                destination = m_previewDirectory.path();
-            } else {
-                QString pictures = m_selectedPhotoRoot.isEmpty()
-                    ? QStandardPaths::writableLocation(QStandardPaths::PicturesLocation)
-                    : m_selectedPhotoRoot;
-                if (pictures.isEmpty())
-                    pictures = QDir::homePath() + QStringLiteral("/Pictures");
-                destination = QDir(pictures).filePath(
-                    QStringLiteral("LinkDeck/%1/%2").arg(
-                        captureDate.toString(QStringLiteral("yyyy")),
-                        captureDate.toString(QStringLiteral("MM"))));
-            }
-            if (approveTransfer(offer.id, destination)) {
-                if (offer.purpose == QLatin1String("preview"))
-                    m_preview->state = QStringLiteral("processing");
-                else
-                    m_repository->updateSelectedMediaImport(session.deviceId, offer.id,
-                        QStringLiteral("processing"));
-                emit selectedMediaChanged();
-            }
-        }
-        return;
-    }
-    if (session.helloReceived && frame.kind == QLatin1String("request")
-        && frame.operation == QLatin1String("transfer.finish")) {
-        if (!session.transferReceiving || !session.receiver
-            || frame.body.value(QStringLiteral("transferId")).toString()
-                != session.transferOffer.id
-            || session.receiver->confirmedBytes() != session.transferOffer.size) {
-            sendError(socket, frame.id, QStringLiteral("INVALID_REQUEST"),
-                QStringLiteral("Transfer is incomplete or unknown"));
-            return;
-        }
-        const auto published = session.receiver->finish();
-        if (!published) {
-            const QString code = session.receiver->error()
-                == SafeFileReceiver::Error::HashMismatch
-                ? QStringLiteral("HASH_MISMATCH") : QStringLiteral("RETRY_LATER");
-            if (code == QLatin1String("HASH_MISMATCH")) {
-                if (session.transferOffer.purpose == QLatin1String("preview")) {
-                    if (m_preview && m_preview->id == session.transferOffer.id) {
-                        m_preview->state = QStringLiteral("failed");
-                        m_preview->errorCode = code;
-                        emit selectedMediaChanged();
-                    }
-                } else {
-                    m_repository->updateTransfer(session.transferOffer.id,
-                        session.receiver->confirmedBytes(), QStringLiteral("failed"), {}, code);
-                }
-                if (session.transferOffer.purpose == QLatin1String("photo")
-                    && !session.transferOffer.assetId.isEmpty()) {
-                    m_repository->updateSelectedMediaImport(session.deviceId,
-                        session.transferOffer.id, QStringLiteral("failed"), code);
-                    emit selectedMediaChanged();
-                }
-                session.transferReceiving = false;
-            }
-            sendError(socket, frame.id, code,
-                QStringLiteral("Incoming file failed verification"));
-            socket->disconnectFromHost();
-            return;
-        }
-        protocol::Envelope response;
-        response.kind = QStringLiteral("response");
-        response.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-        response.requestId = frame.id;
-        response.body = {{QStringLiteral("savedName"), QFileInfo(*published).fileName()}};
-        send(socket, response);
-        if (session.transferOffer.purpose == QLatin1String("preview")) {
-            if (m_preview && m_preview->id == session.transferOffer.id) {
-                m_preview->state = QStringLiteral("completed");
-                m_preview->path = *published;
-                m_preview->errorCode.clear();
-                emit selectedMediaChanged();
-            } else {
-                QFile::remove(*published);
-            }
-        } else {
-            m_repository->updateTransfer(session.transferOffer.id,
-                session.transferOffer.size, QStringLiteral("completed"), *published);
-        }
-        if (session.transferOffer.purpose == QLatin1String("photo")) {
-            m_repository->recordImport({session.deviceId,
-                session.transferOffer.assetId.isEmpty() ? session.transferOffer.id
-                    : session.transferOffer.assetId,
-                session.transferOffer.sha256, *published, {}});
-            if (!session.transferOffer.assetId.isEmpty()) {
-                m_repository->updateSelectedMediaImport(session.deviceId,
-                    session.transferOffer.id, QStringLiteral("completed"));
-                emit selectedMediaChanged();
-            }
-            m_photoHashesInProgress.remove(session.transferOffer.sha256);
-            session.photoHashReserved = false;
-            emit importsChanged();
-        }
-        session.transferReceiving = false;
-        session.receiver.clear();
-        emit transfersChanged();
-        socket->disconnectFromHost();
-        return;
-    }
-    if (session.helloReceived && frame.kind == QLatin1String("request")
-        && frame.operation == QLatin1String("share.text")) {
-        const QString kind = frame.body.value(QStringLiteral("contentType")).toString();
-        const QString value = frame.body.value(QStringLiteral("text")).toString();
-        const QUrl url(value);
-        if ((kind != QLatin1String("text") && kind != QLatin1String("url"))
-            || value.isEmpty() || value.toUtf8().size() > 16384
-            || (kind == QLatin1String("url")
-                && (!url.isValid() || (url.scheme() != QLatin1String("https")
-                    && url.scheme() != QLatin1String("http"))))) {
-            sendError(socket, frame.id, QStringLiteral("INVALID_REQUEST"),
-                QStringLiteral("Invalid shared content"));
-            return;
-        }
-        if (!m_repository->recordSharedText({frame.id, session.deviceId, kind, value, {}})) {
-            sendError(socket, frame.id, QStringLiteral("RETRY_LATER"),
-                QStringLiteral("Cannot save shared content"));
-            return;
-        }
-        protocol::Envelope response;
-        response.kind = QStringLiteral("response");
-        response.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-        response.requestId = frame.id;
-        response.body = {{QStringLiteral("itemId"), frame.id}};
-        send(socket, response);
-        emit sharedItemsChanged();
-        return;
-    }
-    if (session.helloReceived && frame.kind == QLatin1String("request")
-        && frame.operation == QLatin1String("share.outgoing.list")) {
-        if (!session.capabilities.contains(QStringLiteral("share.receive"))) {
-            sendError(socket, frame.id, QStringLiteral("CAPABILITY_UNAVAILABLE"),
-                QStringLiteral("This device cannot receive shares"));
-            return;
-        }
-        QJsonArray items;
-        for (const OutgoingShare &item : m_repository->outgoingShares(session.deviceId)) {
-            items.append(QJsonObject{
-                {QStringLiteral("id"), item.id},
-                {QStringLiteral("kind"), item.kind},
-                {QStringLiteral("text"), item.text},
-            });
-        }
-        protocol::Envelope response;
-        response.kind = QStringLiteral("response");
-        response.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-        response.requestId = frame.id;
-        response.body = {{QStringLiteral("items"), items}};
-        send(socket, response);
-        return;
-    }
-    if (session.helloReceived && frame.kind == QLatin1String("request")
-        && frame.operation == QLatin1String("share.outgoing.ack")) {
-        if (!session.capabilities.contains(QStringLiteral("share.receive"))) {
-            sendError(socket, frame.id, QStringLiteral("CAPABILITY_UNAVAILABLE"),
-                QStringLiteral("This device cannot receive shares"));
-            return;
-        }
-        const QString itemId = frame.body.value(QStringLiteral("itemId")).toString();
-        if (QUuid::fromString(itemId).toString(QUuid::WithoutBraces) != itemId) {
-            sendError(socket, frame.id, QStringLiteral("INVALID_REQUEST"),
-                QStringLiteral("Invalid shared item ID"));
-            return;
-        }
-        if (!m_repository->acknowledgeOutgoingShare(session.deviceId, itemId)) {
-            sendError(socket, frame.id, QStringLiteral("NOT_FOUND"),
-                QStringLiteral("Shared item is unavailable"));
-            return;
-        }
-        protocol::Envelope response;
-        response.kind = QStringLiteral("response");
-        response.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-        response.requestId = frame.id;
-        send(socket, response);
-        emit outgoingSharesChanged();
-        return;
-    }
-    if (session.helloReceived && frame.kind == QLatin1String("request")
-        && frame.operation.startsWith(QLatin1String("notification."))) {
-        if (!session.capabilities.contains(QStringLiteral("notifications.forward"))) {
-            sendError(socket, frame.id, QStringLiteral("CAPABILITY_UNAVAILABLE"),
-                QStringLiteral("Notification forwarding is unavailable"));
-            return;
-        }
-        const auto reply = [this, socket, &frame](const QJsonObject &body = {}) {
-            protocol::Envelope response;
-            response.kind = QStringLiteral("response");
-            response.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-            response.requestId = frame.id;
-            response.body = body;
-            send(socket, response);
-        };
-        if (frame.operation == QLatin1String("notification.snapshot.begin")) {
-            session.snapshotOpen = true;
-            session.snapshotId = frame.id;
-            session.snapshotKeys.clear();
-            reply({{QStringLiteral("snapshotId"), frame.id}});
-            return;
-        }
-        if (frame.operation == QLatin1String("notification.snapshot.end")) {
-            if (!session.snapshotOpen || frame.body.value(QStringLiteral("snapshotId"))
-                    .toString() != session.snapshotId) {
-                sendError(socket, frame.id, QStringLiteral("INVALID_REQUEST"),
-                    QStringLiteral("No matching notification snapshot"));
-                return;
-            }
-            if (!m_repository->removeNotificationsExcept(session.deviceId,
-                    session.snapshotKeys)) {
-                sendError(socket, frame.id, QStringLiteral("RETRY_LATER"),
-                    QStringLiteral("Cannot reconcile notifications"));
-                return;
-            }
-            session.snapshotOpen = false;
-            session.snapshotId.clear();
-            session.snapshotKeys.clear();
-            reply();
-            emit notificationsChanged();
-            return;
-        }
-        const QString sourceKey = frame.body.value(QStringLiteral("sourceKey")).toString();
-        if (sourceKey.isEmpty() || sourceKey.size() > 512) {
-            sendError(socket, frame.id, QStringLiteral("INVALID_REQUEST"),
-                QStringLiteral("Invalid notification key"));
-            return;
-        }
-        if (frame.operation == QLatin1String("notification.remove")) {
-            const auto changed = m_repository->removeNotification(session.deviceId, sourceKey);
-            if (changed == NotificationWriteResult::Error) {
-                sendError(socket, frame.id, QStringLiteral("RETRY_LATER"),
-                    QStringLiteral("Cannot update notification"));
-                return;
-            }
-            session.snapshotKeys.remove(sourceKey);
-            reply();
-            if (changed == NotificationWriteResult::Changed)
-                emit notificationsChanged();
-            return;
-        }
-        if (frame.operation == QLatin1String("notification.upsert")) {
-            const auto actionValue = frame.body.value(QStringLiteral("actions"));
-            const auto actions = actionValue.toArray();
-            bool validActions = actionValue.isUndefined() || (actionValue.isArray() && actions.size() <= 3);
-            QSet<QString> actionIds;
-            for (const auto &value : actions) {
-                const auto action = value.toObject();
-                const auto id = action.value(QStringLiteral("id")).toString();
-                const auto label = action.value(QStringLiteral("label")).toString();
-                validActions &= value.isObject() && !QUuid(id).isNull() && !actionIds.contains(id)
-                    && !label.trimmed().isEmpty() && label.size() <= 80 && action.value(QStringLiteral("reply")).isBool();
-                actionIds.insert(id);
-            }
-            const QString actionsJson = QString::fromUtf8(QJsonDocument(actions).toJson(QJsonDocument::Compact));
-            const QString packageName = frame.body.value(QStringLiteral("packageName")).toString();
-            const QString app = frame.body.value(QStringLiteral("app")).toString();
-            const QString title = frame.body.value(QStringLiteral("title")).toString();
-            const QString body = frame.body.value(QStringLiteral("body")).toString();
-            const QString encodedIcon = frame.body.value(QStringLiteral("appIconPng")).toString();
-            QByteArray appIcon;
-            bool validIcon = encodedIcon.isEmpty();
-            if (!encodedIcon.isEmpty() && encodedIcon.size() <= 21848) {
-                appIcon = QByteArray::fromBase64(encodedIcon.toLatin1(),
-                    QByteArray::AbortOnBase64DecodingErrors);
-                QBuffer buffer(&appIcon);
-                buffer.open(QIODevice::ReadOnly);
-                QImageReader reader(&buffer, "png");
-                const QSize size = reader.size();
-                validIcon = !appIcon.isEmpty() && appIcon.size() <= 16384
-                    && size.width() > 0 && size.height() > 0
-                    && size.width() <= 96 && size.height() <= 96
-                    && !reader.read().isNull();
-            }
-            const QJsonValue timeValue = frame.body.value(QStringLiteral("postedAtMs"));
-            const double postedAtMs = timeValue.toDouble(-1);
-            const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
-            static const QRegularExpression packagePattern(
-                QStringLiteral("^[A-Za-z0-9_.]{1,256}$"));
-            if (!validActions || actionsJson.size() > 4096 || !validIcon || !packagePattern.match(packageName).hasMatch() || app.isEmpty()
-                || app.size() > 120 || title.size() > 512 || body.size() > 2048
-                || !timeValue.isDouble() || postedAtMs < 946684800000.0
-                || postedAtMs > nowMs + 86400000.0
-                || postedAtMs != qint64(postedAtMs)
-                || (session.snapshotOpen && session.snapshotKeys.size() >= 512
-                    && !session.snapshotKeys.contains(sourceKey))) {
-                sendError(socket, frame.id, QStringLiteral("INVALID_REQUEST"),
-                    QStringLiteral("Invalid notification fields"));
-                return;
-            }
-            const QString postedAt = QDateTime::fromMSecsSinceEpoch(qint64(postedAtMs),
-                QTimeZone::UTC).toString(Qt::ISODateWithMs);
-            const auto changed = m_repository->upsertNotification({session.deviceId,
-                sourceKey, packageName, app, title, body, postedAt, {}, appIcon, actionsJson});
-            if (changed == NotificationWriteResult::Error) {
-                sendError(socket, frame.id, QStringLiteral("RETRY_LATER"),
-                    QStringLiteral("Cannot save notification"));
-                return;
-            }
-            if (session.snapshotOpen)
-                session.snapshotKeys.insert(sourceKey);
-            reply();
-            if (changed == NotificationWriteResult::Changed) {
-                emit notificationsChanged();
-                if (!session.snapshotOpen)
-                    emit notificationArrived(app, title, body, appIcon);
-            }
-            return;
-        }
-        sendError(socket, frame.id, QStringLiteral("CAPABILITY_UNAVAILABLE"),
-            QStringLiteral("Notification operation is unavailable"));
-        return;
     }
     if (frame.kind != QLatin1String("hello") || session.helloReceived) {
         sendError(socket, frame.id, QStringLiteral("CAPABILITY_UNAVAILABLE"),
             QStringLiteral("Operation is not supported"));
         return;
     }
+    handleHello(socket, session, frame);
+}
+
+void NetworkServer::handlePairBegin(QSslSocket *socket, const protocol::Envelope &frame)
+{
+    const qint64 remaining = m_invitationDeadline.remainingTime();
+    if (m_token.size() != 16 || remaining <= 0 || m_pendingSocket) {
+        sendError(socket, frame.id, QStringLiteral("UNAUTHORIZED"), m_pendingSocket
+                ? QStringLiteral("A phone is already waiting for approval on the desktop.")
+                : QStringLiteral("Pairing invitation is unavailable. Create a new one on the desktop."));
+        socket->disconnectFromHost();
+        return;
+    }
+    const bool manual = frame.body.contains(QStringLiteral("manualToken"));
+    const QString encodedToken = frame.body.value(manual ? QStringLiteral("manualToken")
+                                                       : QStringLiteral("token")).toString();
+    const QByteArray submitted = QByteArray::fromBase64(encodedToken.toLatin1(),
+        QByteArray::Base64UrlEncoding | QByteArray::AbortOnBase64DecodingErrors);
+    const qsizetype tokenSize = manual ? 5 : m_token.size();
+    const QString name = frame.body.value(QStringLiteral("name")).toString();
+    const QString platform = frame.body.value(QStringLiteral("platform")).toString();
+    if (submitted.size() != tokenSize || (manual && frame.body.contains(QStringLiteral("token")))
+        || CRYPTO_memcmp(submitted.constData(), m_token.constData(), size_t(tokenSize)) != 0
+        || name.isEmpty() || name.size() > 80
+        || (platform != QLatin1String("android") && platform != QLatin1String("ios"))) {
+        sendError(socket, frame.id, QStringLiteral("UNAUTHORIZED"),
+            QStringLiteral("Invalid pairing invitation. Use the latest invitation shown on the desktop."));
+        socket->disconnectFromHost();
+        return;
+    }
+    m_pendingSocket = socket;
+    m_pendingRequestId = frame.id;
+    m_pendingName = name;
+    m_pendingPlatform = platform;
+    emit pendingPairingChanged();
+    QTimer::singleShot(int(remaining), Qt::PreciseTimer, socket, [this, socket]() {
+        if (m_pendingSocket == socket) {
+            sendError(socket, m_pendingRequestId, QStringLiteral("RETRY_LATER"),
+                QStringLiteral("Pairing approval expired. Create a new invitation on the desktop."));
+            clearInvitation();
+            socket->disconnectFromHost();
+        }
+    });
+}
+
+void NetworkServer::handleHello(QSslSocket *socket, Session &session,
+    const protocol::Envelope &frame)
+{
     const QJsonValue capabilitiesValue = frame.body.value(QStringLiteral("capabilities"));
     if (!capabilitiesValue.isUndefined()) {
         if (!capabilitiesValue.isArray() || capabilitiesValue.toArray().size() > 32) {
@@ -1891,14 +927,33 @@ void NetworkServer::handleFrame(QSslSocket *socket, const protocol::Envelope &fr
     hello.kind = QStringLiteral("hello");
     hello.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
     hello.body = {{QStringLiteral("deviceId"), session.deviceId},
-        {QStringLiteral("capabilities"), QJsonArray{QStringLiteral("phone.controls"), QStringLiteral("phone.sync"), QStringLiteral("notifications.actions"), QStringLiteral("share.text"),
-            QStringLiteral("share.receive"),
-            QStringLiteral("notifications.forward"),
-            QStringLiteral("transfer.receive"),
-            QStringLiteral("media.selected"), QStringLiteral("media.preview"),
-            QStringLiteral("people.contacts"), QStringLiteral("people.calls")}}};
+        {QStringLiteral("capabilities"), QJsonArray{
+            QStringLiteral("phone.controls"), QStringLiteral("phone.sync"),
+            QStringLiteral("notifications.actions"), QStringLiteral("share.text"),
+            QStringLiteral("share.receive"), QStringLiteral("notifications.forward"),
+            QStringLiteral("transfer.receive"), QStringLiteral("media.selected"),
+            QStringLiteral("media.preview"), QStringLiteral("people.contacts"),
+            QStringLiteral("people.calls")}}};
     send(socket, hello);
     emit devicesChanged();
+}
+
+void NetworkServer::handleSessionPing(QSslSocket *socket, Session &session,
+    const protocol::Envelope &frame)
+{
+    m_repository->updateLastSeen(session.deviceId);
+    respond(socket, frame.id);
+}
+
+void NetworkServer::respond(QSslSocket *socket, const QString &requestId,
+    const QJsonObject &body)
+{
+    protocol::Envelope response;
+    response.kind = QStringLiteral("response");
+    response.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    response.requestId = requestId;
+    response.body = body;
+    send(socket, response);
 }
 
 void NetworkServer::send(QSslSocket *socket, const protocol::Envelope &frame)

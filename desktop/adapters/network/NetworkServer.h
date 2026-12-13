@@ -10,6 +10,7 @@
 #include <QTimer>
 #include <QFile>
 #include <QHash>
+#include <QJsonObject>
 #include <QObject>
 #include <QSet>
 #include <QSharedPointer>
@@ -110,14 +111,76 @@ private:
         qint64 outgoingRemaining = 0;
     };
 
+    // A request handler runs only for an authenticated session that has
+    // completed hello. Handlers live in NetworkServer<Feature>.cpp.
+    using RequestHandler = void (NetworkServer::*)(QSslSocket *socket, Session &session,
+        const protocol::Envelope &frame);
+    static RequestHandler requestHandler(const QString &operation);
+
     static QString suggestedHost();
     void onConnectionAvailable();
     void onReadyRead(QSslSocket *socket);
     void pumpOutgoingFile(QSslSocket *socket);
     void handleFrame(QSslSocket *socket, const protocol::Envelope &frame);
     void send(QSslSocket *socket, const protocol::Envelope &frame);
+    void respond(QSslSocket *socket, const QString &requestId, const QJsonObject &body = {});
     void sendError(QSslSocket *socket, const QString &requestId,
         const QString &code, const QString &message);
+
+    // Session setup (NetworkServer.cpp)
+    void handlePairBegin(QSslSocket *socket, const protocol::Envelope &frame);
+    void handleHello(QSslSocket *socket, Session &session, const protocol::Envelope &frame);
+    void handleSessionPing(QSslSocket *socket, Session &session, const protocol::Envelope &frame);
+
+    // Phone state and controls (NetworkServerPhone.cpp)
+    void handlePhoneRequest(QSslSocket *socket, Session &session, const protocol::Envelope &frame);
+    bool handlePhoneStatus(QSslSocket *socket, Session &session, const protocol::Envelope &frame,
+        QJsonObject *responseBody);
+    bool handlePhoneControlResult(QSslSocket *socket, Session &session,
+        const protocol::Envelope &frame);
+
+    // Phone media catalog, imports and previews (NetworkServerMedia.cpp)
+    void handleMediaCatalogBegin(QSslSocket *socket, Session &session, const protocol::Envelope &frame);
+    void handleMediaCatalogEnd(QSslSocket *socket, Session &session, const protocol::Envelope &frame);
+    void handleMediaCatalogClear(QSslSocket *socket, Session &session, const protocol::Envelope &frame);
+    void handleMediaCatalogUpsert(QSslSocket *socket, Session &session, const protocol::Envelope &frame);
+    void handleMediaImportList(QSslSocket *socket, Session &session, const protocol::Envelope &frame);
+    void handleMediaImportFail(QSslSocket *socket, Session &session, const protocol::Envelope &frame);
+    void handleMediaPreviewList(QSslSocket *socket, Session &session, const protocol::Envelope &frame);
+    void handleMediaPreviewFail(QSslSocket *socket, Session &session, const protocol::Envelope &frame);
+
+    // Contacts and recent calls (NetworkServerPeople.cpp)
+    void handleContactsBegin(QSslSocket *socket, Session &session, const protocol::Envelope &frame);
+    void handleContactsBatch(QSslSocket *socket, Session &session, const protocol::Envelope &frame);
+    void handleContactsEnd(QSslSocket *socket, Session &session, const protocol::Envelope &frame);
+    void handleContactsClear(QSslSocket *socket, Session &session, const protocol::Envelope &frame);
+    void handleCallsReplace(QSslSocket *socket, Session &session, const protocol::Envelope &frame);
+
+    // File transfers in both directions (NetworkServerTransfer.cpp)
+    void handleOutgoingFileList(QSslSocket *socket, Session &session, const protocol::Envelope &frame);
+    void handleOutgoingFileGet(QSslSocket *socket, Session &session, const protocol::Envelope &frame);
+    void handleOutgoingFileAck(QSslSocket *socket, Session &session, const protocol::Envelope &frame);
+    void handleTransferOffer(QSslSocket *socket, Session &session, const protocol::Envelope &frame);
+    void handleTransferFinish(QSslSocket *socket, Session &session, const protocol::Envelope &frame);
+    bool offerAllowed(const Session &session, const FileOffer &offer, double declaredSize,
+        const QDate &captureDate) const;
+    QString automaticDestination(const FileOffer &offer, const QDate &captureDate) const;
+    void failVerifiedTransfer(Session &session, const QString &code);
+
+    // Text and link sharing (NetworkServerShare.cpp)
+    void handleShareText(QSslSocket *socket, Session &session, const protocol::Envelope &frame);
+    void handleOutgoingShareList(QSslSocket *socket, Session &session, const protocol::Envelope &frame);
+    void handleOutgoingShareAck(QSslSocket *socket, Session &session, const protocol::Envelope &frame);
+
+    // Notification forwarding (NetworkServerNotifications.cpp)
+    void handleNotificationRequest(QSslSocket *socket, Session &session,
+        const protocol::Envelope &frame);
+    void handleNotificationSnapshotEnd(QSslSocket *socket, Session &session,
+        const protocol::Envelope &frame);
+    void handleNotificationRemove(QSslSocket *socket, Session &session,
+        const protocol::Envelope &frame, const QString &sourceKey);
+    void handleNotificationUpsert(QSslSocket *socket, Session &session,
+        const protocol::Envelope &frame, const QString &sourceKey);
     void clearInvitation();
     void clearPreview();
 
