@@ -7,6 +7,23 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
+option(LINKDECK_WARNINGS "Build LinkDeck targets with strict compiler warnings" ON)
+option(LINKDECK_WERROR "Treat LinkDeck compiler warnings as errors" OFF)
+option(LINKDECK_SANITIZE "Build with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+if(LINKDECK_WARNINGS AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    add_compile_options(-Wall -Wextra -Wpedantic -Wshadow -Wnon-virtual-dtor
+        -Woverloaded-virtual -Wcast-align -Wformat=2 -Wimplicit-fallthrough
+        # Records rely on default member initializers for trailing fields.
+        -Wno-missing-field-initializers)
+    if(LINKDECK_WERROR)
+        add_compile_options(-Werror)
+    endif()
+endif()
+if(LINKDECK_SANITIZE AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
+    add_link_options(-fsanitize=address,undefined)
+endif()
+
 find_package(Qt6 6.10 REQUIRED COMPONENTS Concurrent Core DBus Gui Network Qml Quick Sql Test Widgets)
 find_package(OpenSSL REQUIRED)
 qt_standard_project_setup(REQUIRES 6.10)

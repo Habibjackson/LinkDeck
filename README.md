@@ -76,6 +76,11 @@ ctest --test-dir build --output-on-failure
 cmake --build build --target linkdeck_qmllint
 ```
 
+The build enables strict compiler warnings by default
+(`-DLINKDECK_WARNINGS=OFF` disables them). Add `-DLINKDECK_WERROR=ON` to fail on
+any warning, or `-DLINKDECK_SANITIZE=ON` for an AddressSanitizer and
+UndefinedBehaviorSanitizer build.
+
 Run `build/desktop/daemon/linkdeckd` in a graphical session, then
 `build/desktop/app/linkdeck`. The UI speaks to the daemon over the user session
 D-Bus. Closing the window does not stop the daemon.

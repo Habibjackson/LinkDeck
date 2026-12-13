@@ -303,12 +303,12 @@ void ServiceClient::setStartupEnabled(bool enabled)
                 emit startupChanged();
                 return;
             }
-            QDBusInterface manager(QString::fromLatin1(SystemdName),
+            QDBusInterface reloadManager(QString::fromLatin1(SystemdName),
                 QString::fromLatin1(SystemdPath),
                 QString::fromLatin1(SystemdName) + QStringLiteral(".Manager"),
                 QDBusConnection::sessionBus());
             auto *reload = new QDBusPendingCallWatcher(
-                manager.asyncCall(QStringLiteral("Reload")), this);
+                reloadManager.asyncCall(QStringLiteral("Reload")), this);
             connect(reload, &QDBusPendingCallWatcher::finished, this,
                 [this, reload]() {
                     const bool failed = reload->reply().type()
@@ -721,8 +721,8 @@ void ServiceClient::checkPhotoFile()
             if (!online) { finishPhotoOpen(QStringLiteral("Connect your phone to open the original photo.")); return; }
             m_photoRequested = true;
             m_photoImportStatus = QStringLiteral("Getting the original from your phone…"); emit selectedMediaChanged();
-            QDBusInterface service(QString::fromLatin1(ServiceName), QString::fromLatin1(ObjectPath), QString::fromLatin1(ServiceName), QDBusConnection::sessionBus());
-            auto *request = new QDBusPendingCallWatcher(service.asyncCall(QStringLiteral("QueueSelectedMediaImport"), m_openPhotoDevice, m_openPhotoAsset), this);
+            QDBusInterface importService(QString::fromLatin1(ServiceName), QString::fromLatin1(ObjectPath), QString::fromLatin1(ServiceName), QDBusConnection::sessionBus());
+            auto *request = new QDBusPendingCallWatcher(importService.asyncCall(QStringLiteral("QueueSelectedMediaImport"), m_openPhotoDevice, m_openPhotoAsset), this);
             connect(request, &QDBusPendingCallWatcher::finished, this, [this, request, generation]() {
                 QDBusPendingReply<QString> queued = *request; request->deleteLater();
                 if (generation == m_openPhotoRequest && (queued.isError() || queued.value().isEmpty())) finishPhotoOpen(QStringLiteral("Could not request this photo. Check photo access on your phone."));
