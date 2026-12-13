@@ -111,6 +111,11 @@ QVariantMap Service::Status() const
     };
 }
 
+bool Service::CancelInvitation(const QString &token)
+{
+    return m_network->cancelInvitation(token);
+}
+
 QString Service::BeginPairing(const QString &endpointHost)
 {
     return m_network->beginPairing(endpointHost);

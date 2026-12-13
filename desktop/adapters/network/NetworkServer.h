@@ -38,6 +38,7 @@ public:
     QString queueNotificationAction(const QString &deviceId, const QString &sourceKey, const QString &actionId, const QString &text);
     QString queuePhoneControl(const QString &deviceId, const QString &action, const QString &value);
     QString beginPairing(const QString &endpointHost = {});
+    bool cancelInvitation(const QString &token);
     QVariantMap pendingPairing() const;
     bool approvePairing(const QString &requestId);
     void rejectPairing(const QString &requestId);

@@ -821,7 +821,6 @@ Window {
             PairingDialog {
                 onDiagnosticsRequested: diagnostics.open()
                 onboarding: root.needsPairing
-                backdropSource: scene
                 onClosed: root.pairingOpen = false
             }
         }

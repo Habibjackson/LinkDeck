@@ -79,7 +79,12 @@ void NetworkPairingTest::pairsOnlyAfterDesktopApprovalAndRevokes()
     QVERIFY(phone.has_value());
     NetworkServer server(&repository);
     QVERIFY2(server.start(*desktop, &error, 0), qPrintable(error));
+    const auto first = QJsonDocument::fromJson(server.beginPairing("127.0.0.1").toUtf8()).object();
+    const auto firstToken = first.value("token").toString();
+    QVERIFY(server.cancelInvitation(firstToken));
+    QVERIFY(!server.cancelInvitation(firstToken));
     const QString invitationText = server.beginPairing(QStringLiteral("127.0.0.1"));
+    QVERIFY(!server.cancelInvitation(firstToken));
     QVERIFY(!invitationText.isEmpty());
     const QJsonObject invitation = QJsonDocument::fromJson(invitationText.toUtf8()).object();
 

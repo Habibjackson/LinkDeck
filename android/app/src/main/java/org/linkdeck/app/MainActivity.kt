@@ -231,6 +231,7 @@ class MainActivity : Activity(), ScreenHost {
         try {
             startActivityForResult(scanner.createScanIntent(this), RequestCodes.PAIRING_SCAN)
         } catch (_: RuntimeException) {
+            connectCard.showManualEntry()
             showStatus("Could not open the camera. Enter the pairing code shown on your PC.")
         }
     }
@@ -271,12 +272,18 @@ class MainActivity : Activity(), ScreenHost {
             RequestCodes.FILE_ALERTS -> desktopFilesCard.onAlertPermissionResult()
             RequestCodes.CAMERA_PERMISSION -> {
                 if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) launchPairingScanner()
-                else showStatus("Camera access is off. You can enter the pairing code instead.")
+                else {
+                    connectCard.showManualEntry()
+                    showStatus("Camera access is off. Enter the pairing code instead.")
+                }
             }
-            RequestCodes.LOCAL_NETWORK -> showStatus(
-                if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED)
-                    "Local-network permission granted. Retry the connection."
-                else "Local-network access denied; enable it in Android settings")
+            RequestCodes.LOCAL_NETWORK -> {
+                val granted = grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
+                if (!connectCard.completePermissionRequest(granted)) {
+                    showStatus(if (granted) "Local-network permission granted. Retry the connection."
+                        else "Allow local network access in Android settings to connect.")
+                }
+            }
             RequestCodes.MEDIA_PERMISSION -> {
                 val library = PhoneMediaLibrary(this)
                 if (library.hasAccess()) {

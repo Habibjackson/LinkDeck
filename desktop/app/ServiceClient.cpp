@@ -1455,6 +1455,12 @@ void ServiceClient::rejectPairing()
 
 void ServiceClient::clearInvitation()
 {
+    if (m_available && !m_invitation.isEmpty() && m_pendingPairing.isEmpty()) {
+        auto cancel = QDBusMessage::createMethodCall(QString::fromLatin1(ServiceName),
+            QString::fromLatin1(ObjectPath), QString::fromLatin1(ServiceName), QStringLiteral("CancelInvitation"));
+        cancel << QJsonDocument::fromJson(m_invitation.toUtf8()).object().value("token").toString();
+        QDBusConnection::sessionBus().call(cancel, QDBus::NoBlock);
+    }
     m_invitation.clear();
     m_invitationTimer.stop();
     m_pairingError.clear();

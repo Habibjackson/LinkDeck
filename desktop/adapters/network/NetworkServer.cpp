@@ -289,6 +289,19 @@ QVariantMap NetworkServer::pendingPairing() const
         {QStringLiteral("fingerprint"), m_sessions.value(m_pendingSocket).fingerprint}};
 }
 
+bool NetworkServer::cancelInvitation(const QString &token)
+{
+    // Closing an older window must never invalidate a newer invitation.
+    if (m_token.isEmpty() || token != QString::fromLatin1(m_token.toBase64(
+            QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals)))
+        return false;
+    if (m_pendingSocket)
+        rejectPairing(m_pendingRequestId);
+    else
+        clearInvitation();
+    return true;
+}
+
 void NetworkServer::clearInvitation()
 {
     m_token.fill('\0');

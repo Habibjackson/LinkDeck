@@ -45,6 +45,8 @@ public:
     bool online = true;
     bool hasPhone = true;
     int invitations = 0;
+    int cancellations = 0;
+    QVariantMap pendingPhone;
     QVariantMap state{{"controlsReady", true}, {"battery", 83}, {"sound", "normal"}, {"mediaEnabled", true}};
 public slots:
     QVariantMap ClipboardExchange(const QString &id, const QString &token,
@@ -81,7 +83,18 @@ public slots:
     QString RequestPhoneSync(const QString &id) { syncTarget = id; return {}; }
     QString BeginPairing(const QString &) {
         ++invitations;
-        return QStringLiteral(R"({"manualCode":"000G-40R4-0M30-E209-185G-R38E"})");
+        return QStringLiteral(R"({"manualCode":"000G-40R4-0M30-E209-185G-R38E","token":"test"})");
+    }
+    bool CancelInvitation(const QString &token) {
+        if (token != "test") return false;
+        ++cancellations;
+        return true;
+    }
+    bool ApprovePairing(const QString &id) {
+        if (id != "pending") return false;
+        hasPhone = true;
+        pendingPhone.clear();
+        return true;
     }
     QVariantList PhoneContactsPage(int offset, int limit, const QString &term) {
         if (term.isEmpty()) return contacts.mid(offset, limit);
@@ -163,7 +176,7 @@ public slots:
     QVariantList Photos() { return {}; }
     QVariantList Transfers() { return transfers; }
     QString TransferInbox() { return {}; }
-    QVariantMap PendingPairing() { return {}; }
+    QVariantMap PendingPairing() { return pendingPhone; }
     int NotificationRetentionDays() { return 7; }
 };
 
@@ -987,16 +1000,21 @@ private slots:
         QMetaObject::invokeMethod(maximize, "clicked"); QTest::qWait(50); QCOMPARE(window->visibility(), QWindow::Windowed);
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
-    void unpairedWindowShowsPlatformSelectionAndInvitation() {
+    void guidedPairingFromWelcomeThroughApproval() {
+        page(0, 640, 520);
+        theme->setProperty("dark", false);
         service.hasPhone = false;
         client->refresh();
         QTRY_COMPARE(client->deviceCount(), 0);
         QTRY_VERIFY(item("pairingDialog") && item("pairingDialog")->isVisible());
         QVERIFY(!item("sidebarSlot")->isVisible());
         QTest::qWait(100);
+        const QRectF bounds(0, 0, 640, 520);
+        QVERIFY(item("startPairing") && bounds.contains(rect(item("startPairing"))));
         shot("pairing-platforms");
         auto bus = QDBusConnection::sessionBus();
         QVERIFY(bus.unregisterService("org.linkdeck.Service1"));
+        QTRY_VERIFY(!item("startPairing")->isEnabled());
         QTRY_VERIFY(item("pairingDiagnostics") && item("pairingDiagnostics")->isVisible());
         QVERIFY(QMetaObject::invokeMethod(item("pairingDiagnostics"), "clicked"));
         QTRY_VERIFY(item("checkAgain") && item("checkAgain")->isEnabled());
@@ -1006,17 +1024,41 @@ private slots:
         QTRY_VERIFY(item("connectionAdvice")->property("text").toString().contains("ready"));
         QTest::keyClick(window, Qt::Key_Escape);
         QCOMPARE(service.invitations, 0);
-        QVERIFY(QMetaObject::invokeMethod(item("pairingDialog"), "selectPlatform",
-            Q_ARG(QString, QStringLiteral("android"))));
+        QTRY_VERIFY(item("startPairing")->isEnabled());
+        QVERIFY(QMetaObject::invokeMethod(item("startPairing"), "clicked"));
         QTRY_COMPARE(service.invitations, 1);
         QTRY_VERIFY(item("pairingQr") && item("pairingQr")->isVisible());
         auto *manualCode = item("manualPairingCode");
         QVERIFY(manualCode && manualCode->isVisible());
         QCOMPARE(manualCode->property("text").toString(), QStringLiteral("000G-40R4-0M30-E209-185G-R38E"));
         QVERIFY(manualCode->height() >= manualCode->property("paintedHeight").toReal());
+        QTest::qWait(100);
         shot("pairing-invitation");
-        service.hasPhone = true;
+        QVERIFY(bounds.contains(rect(item("pairingQr"))));
+        QVERIFY(bounds.contains(rect(item("pairingBack"))));
+        QVERIFY(bounds.contains(rect(item("renewPairingCode"))));
+        QVERIFY(item("pairingCountdown")->property("text").toString().contains("Expires"));
+        QVERIFY(QMetaObject::invokeMethod(item("copyPairingCode"), "clicked"));
+        QCOMPARE(QApplication::clipboard()->text(), client->manualPairingCode());
+        QVERIFY(QMetaObject::invokeMethod(item("pairingBack"), "clicked"));
+        QTRY_COMPARE(service.cancellations, 1);
+        QVERIFY(client->invitation().isEmpty());
+        theme->setProperty("dark", true);
+        page(0);
+        shot("pairing-welcome-dark");
+        QVERIFY(QMetaObject::invokeMethod(item("startPairing"), "clicked"));
+        QTRY_VERIFY(item("pairingQr")->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(item("renewPairingCode"), "clicked"));
+        QTRY_COMPARE(service.invitations, 3);
+        QTest::qWait(100);
+        shot("pairing-scan-dark");
+        service.pendingPhone = {{"requestId","pending"}, {"name","Example phone"}, {"platform","android"}};
         client->refresh();
+        QTRY_VERIFY(item("approvePhone") && item("approvePhone")->isVisible());
+        QVERIFY(!item("pairingQr")->isVisible());
+        QTest::qWait(100);
+        shot("pairing-approve");
+        QVERIFY(QMetaObject::invokeMethod(item("approvePhone"), "clicked"));
         QTRY_VERIFY(!item("pairingDialog"));
         QVERIFY(item("sidebarSlot")->isVisible());
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));

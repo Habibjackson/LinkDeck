@@ -2,7 +2,7 @@ package org.linkdeck.app.ui
 
 import android.content.Intent
 import android.os.Build
-import android.util.Log
+import android.view.inputmethod.EditorInfo
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
@@ -21,6 +21,12 @@ internal class ConnectCard(private val host: ScreenHost, openScanner: () -> Unit
     private val pairingComplete: () -> Unit) {
     private val context = host.activity
     val card: LinearLayout = AppStyle.card(context, "Connect to your PC")
+    private var afterNetworkGrant: (() -> Unit)? = null
+    private val pairedHint = AppStyle.label(context,
+        "This phone is already paired. Approving a new PC replaces the saved connection.").apply {
+        visibility = View.GONE
+        setPadding(0, 0, 0, AppStyle.dp(context, 12))
+    }
     private val candidates = TextView(context).apply { visibility = View.GONE }
     private val discovery = DesktopDiscovery(context) { found ->
         host.activity.runOnUiThread {
@@ -35,7 +41,10 @@ internal class ConnectCard(private val host: ScreenHost, openScanner: () -> Unit
         setSingleLine(true)
     }
     private val pairingText = EditText(context).apply {
-        hint = "Pairing code"
+        hint = "24-character pairing code"
+        imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+        isSaveEnabled = false
         inputType = android.text.InputType.TYPE_CLASS_TEXT or
             android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS or
             android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
@@ -48,12 +57,12 @@ internal class ConnectCard(private val host: ScreenHost, openScanner: () -> Unit
     private val scan = Button(context).apply {
         text = "Scan QR code"
         tag = AppStyle.PRIMARY_ACTION_TAG
-        setOnClickListener { openScanner() }
+        setOnClickListener { withNetwork(openScanner) }
     }
     private val submit = Button(context).apply {
         text = "Pair with PC"
         tag = AppStyle.PRIMARY_ACTION_TAG
-        setOnClickListener { pair(pairingText.text.toString()) }
+        setOnClickListener { withNetwork { pair(pairingText.text.toString()) } }
     }
     private val updateAddress = Button(context).apply {
         text = "Update saved PC address"
@@ -61,15 +70,29 @@ internal class ConnectCard(private val host: ScreenHost, openScanner: () -> Unit
     }
 
     init {
-        card.addView(TextView(context).apply {
-            text = "Open LinkDeck on your PC and choose Android. Scan the QR code or enter the pairing code shown there."
-            setPadding(0, 0, 0, AppStyle.dp(context, 8))
-        })
+        fun step(title: String, detail: String) {
+            card.addView(AppStyle.label(context, title, 16f, AppStyle.text, medium = true).apply {
+                isAccessibilityHeading = true
+                setPadding(0, AppStyle.dp(context, 10), 0, AppStyle.dp(context, 3))
+            })
+            card.addView(AppStyle.label(context, detail).apply {
+                setPadding(0, 0, 0, AppStyle.dp(context, 10))
+            })
+        }
+        card.addView(pairedHint)
+        step("1   Prepare", "Connect both devices to the same Wi-Fi. Open LinkDeck on the PC and choose Show QR code.")
+        step("2   Connect", "Scan the code using this app or enter it without camera access.")
         card.addView(scan)
+        pairingText.setOnEditorActionListener { _, action, _ ->
+            if (action == EditorInfo.IME_ACTION_DONE && submit.isEnabled) submit.performClick() else false
+        }
         codeForm.addView(pairingText, ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT)
         codeForm.addView(submit)
-        codeToggle = AppStyle.disclosure(card, "Enter pairing code", "Hide pairing code", codeForm)
+        codeToggle = AppStyle.disclosure(card, "Enter pairing code", "Hide pairing code", codeForm) {
+            pairingText.requestFocus()
+        }
+        step("3   Approve", "Check the phone name on your PC, then choose Approve. Codes expire after two minutes.")
         val advanced = AppStyle.verticalList(context).apply {
             setPadding(0, AppStyle.dp(context, 12), 0, 0)
             addView(manualHost, ViewGroup.LayoutParams.MATCH_PARENT,
@@ -93,9 +116,26 @@ internal class ConnectCard(private val host: ScreenHost, openScanner: () -> Unit
         AppStyle.disclosure(card, "Advanced connection options", "Hide connection options", advanced)
     }
 
+    private fun withNetwork(action: () -> Unit) {
+        if (host.localNetworkReady()) action() else afterNetworkGrant = action
+    }
+
+    fun completePermissionRequest(granted: Boolean): Boolean {
+        val resume = afterNetworkGrant ?: return false
+        afterNetworkGrant = null
+        if (!granted || !card.isShown) return false
+        resume()
+        return true
+    }
+
+    fun showManualEntry() {
+        if (codeForm.visibility != View.VISIBLE) codeToggle.performClick()
+        pairingText.requestFocus()
+    }
+
     /** Fills in an invitation that arrived through a linkdeck:// link. */
     fun showInvitation(text: String) {
-        if (codeForm.visibility != View.VISIBLE) codeToggle.performClick()
+        showManualEntry()
         pairingText.setText(text)
     }
 
@@ -104,12 +144,14 @@ internal class ConnectCard(private val host: ScreenHost, openScanner: () -> Unit
     }
 
     fun stopDiscovery() {
+        afterNetworkGrant = null
         discovery.stop()
         candidates.visibility = View.GONE
     }
 
     fun update(isPaired: Boolean) {
-        updateAddress.visibility = if (isPaired) View.VISIBLE else View.GONE
+        pairedHint.visibility = if (isPaired) View.VISIBLE else View.GONE
+        updateAddress.visibility = pairedHint.visibility
     }
 
     private fun updatePairedAddress(button: Button) {
@@ -189,7 +231,8 @@ internal class ConnectCard(private val host: ScreenHost, openScanner: () -> Unit
             val code = try {
                 ManualPairingCode.parse(input)
             } catch (_: IllegalArgumentException) {
-                host.showStatus("Enter the 24-character pairing code shown on your PC")
+                pairingText.error = "Enter all 24 characters from the PC. Spaces and dashes are optional."
+                pairingText.requestFocus()
                 return
             }
             enroll { client, wait ->
@@ -226,14 +269,13 @@ internal class ConnectCard(private val host: ScreenHost, openScanner: () -> Unit
                     }
                 }
             } catch (failure: Exception) {
-                Log.e("LinkDeckPairing", "Enrollment failed", failure)
                 host.activity.runOnUiThread {
                     val reason = when {
                         PairingClient.isIdentityMismatch(failure) ->
                             "Desktop identity differs from the invitation. Scan a fresh invitation from your desktop."
                         failure is java.io.EOFException ->
                             "The desktop closed the pairing connection. Create a new invitation and try again."
-                        else -> "Pairing failed: ${failure.message ?: "connection error"}"
+                        else -> "Couldn’t pair. Check that both devices are on the same Wi-Fi, then choose New code on your PC."
                     }
                     host.showStatus(reason)
                 }

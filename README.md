@@ -117,13 +117,13 @@ Run `build/desktop/daemon/linkdeckd` in a graphical session, then
 `build/desktop/app/linkdeck`. The UI speaks to the daemon over the user session
 D-Bus. Closing the window does not stop the daemon.
 
-On first launch, LinkDeck opens to pairing. On the PC, choose **Android** to
-display a QR code and a 24-character pairing code. On Android, open LinkDeck
-and tap **Scan QR code** or **Enter pairing code**. Keep both devices on the
-same local network, then confirm the phone’s name and click **Approve** on
-the PC. The codes expire after two minutes. The desktop includes an **iPhone
-(iOS)** option for a compatible companion. This repository ships the Android
-app.
+On first launch, check the setup steps and choose **Show QR code** on the PC.
+If the PC is not ready, **Check connection** explains how to fix the issue.
+On Android, open LinkDeck and tap **Scan QR code** or **Enter pairing code**.
+Keep both devices on the same local network, confirm the phone’s name and
+click **Approve** on the PC. The QR and manual codes expire together after
+two minutes. **New code** replaces both codes and **Back** invalidates
+the current invitation. Only the Android companion ships in this release.
 
 After pairing, LinkDeck opens **Home**. Use **Send file** or **Text and links**
 to queue something for your phone, even when it is offline. With a single

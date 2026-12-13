@@ -63,6 +63,7 @@ public slots:
         qint64 size, const QString &sha256, qint64 modifiedMs);
     QVariantList OutgoingFiles() const;
     bool CancelOutgoingFile(const QString &deviceId, const QString &fileId);
+    bool CancelInvitation(const QString &token);
     QString BeginPairing(const QString &endpointHost);
     QVariantMap PendingPairing() const;
     bool ApprovePairing(const QString &requestId);

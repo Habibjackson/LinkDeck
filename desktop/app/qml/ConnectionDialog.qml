@@ -141,7 +141,7 @@ C.Popup {
                             if (!Service.devicesCurrent)
                                 return qsTr("Phone status is unavailable. Check again to refresh your paired devices.");
                             if (!Service.deviceCount)
-                                return qsTr("This PC is ready. Close this check and choose your phone type to begin pairing.");
+                                return qsTr("This PC is ready. Close this check and select Show QR code to begin pairing.");
                             if (dialog.offline)
                                 return qsTr("Use the same local network on both devices. Keep LinkDeck open on the offline phone and select Check again.");
                             return qsTr("All paired phones are connected. Calls and messages use a separate Bluetooth connection.");
