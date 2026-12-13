@@ -50,7 +50,7 @@
     <string name="files_already_saved">Already saved</string>
     <string name="files_share_again">To resume an interrupted send, share the same file with LinkDeck again and approve it on your PC.</string>
     <string name="files_to_pc">Files to PC</string>
-    <string name="files_share_help">Open a file or photo, tap Share, then choose Send to PC.</string>
+    <string name="files_share_help">Choose Send files on Home, or share a file from another app to Send to PC.</string>
     <string name="files_approval">Approve the transfer on your PC to start or resume.</string>
     <string name="files_preparing">Preparing file…</string>
     <string name="files_wait_approval">Waiting for approval on your PC…</string>

@@ -30,6 +30,10 @@ internal class ShareCard(private val host: ScreenHost) {
     private val fileCard = AppStyle.card(context, context.getString(R.string.files_to_pc))
     val receivedCard: LinearLayout = AppStyle.card(context, "Text and links from PC")
     private val uploads = UploadJournal(context)
+    var reviewMime: String? = null
+        private set
+    var pendingReview: List<Uri> = emptyList()
+        private set
     private val transferRows = AppStyle.verticalList(context)
     private val incomingShares = AppStyle.verticalList(context)
     private val sharedText = EditText(context).apply {
@@ -74,10 +78,19 @@ internal class ShareCard(private val host: ScreenHost) {
         sharedText.setText(value)
     }
 
+    fun showTextFirst() {
+        if (card.indexOfChild(textCard) != 0) {
+            card.removeView(textCard)
+            card.addView(textCard, 0)
+        }
+    }
+
     fun draftText(): String = sharedText.text.toString()
 
     /** Lists items received from Android Share behind one explicit Send button. */
     fun offerSharedItems(shared: List<Uri>, sharedMime: String?) {
+        reviewMime = sharedMime
+        pendingReview = shared
         card.removeView(fileCard)
         card.addView(fileCard, 0)
         transferRows.removeAllViews()
@@ -206,6 +219,7 @@ internal class ShareCard(private val host: ScreenHost) {
             host.showStatus("Pair a desktop first, then share again")
             return
         }
+        pendingReview = emptyList()
         transferRows.removeAllViews()
         for (uri in uris.take(MAX_SHARED_ITEMS)) {
             val name = AppStyle.label(context, context.getString(R.string.files_preparing),

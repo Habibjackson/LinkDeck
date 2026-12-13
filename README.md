@@ -238,6 +238,17 @@ container. `packaging/deb/verify-install.sh` checks the installed launcher,
 service paths and D-Bus activation in an isolated desktop session. Upgrades
 and keyring prompts still need testing on a graphical desktop.
 
+## Android Home
+
+Home shows the paired PC’s address and the current background connection.
+**On demand** means that Keep connected is off. **Reconnect now** is
+available when the service has stopped or is waiting to retry. If the PC
+identity changes, verify the PC before pairing again.
+
+Choose **Send files** to pick up to 20 files or photos in Android. Review the
+selection and tap Send before approving on the PC. **Send text or a link**
+opens your draft. **Receive from PC** opens the incoming files and links tab.
+
 ## Receiving files on Android
 
 On the PC, drop local files onto the LinkDeck window or use **Transfers →

@@ -1,0 +1,28 @@
+<resources>
+    <string name="home_pc">Your PC</string>
+    <string name="home_manage">Manage connection</string>
+    <string name="home_reconnect">Reconnect now</string>
+    <string name="home_retry_error">Couldn’t reconnect. Check your connection settings.</string>
+    <string name="home_on_demand">On demand</string>
+    <string name="home_on_demand_help">Send and receive when you need to. Turn on Keep connected for background updates.</string>
+    <string name="home_stopped">Connection stopped</string>
+    <string name="home_stopped_help">Keep connected is on, but the background connection has stopped.</string>
+    <string name="home_connecting">Connecting…</string>
+    <string name="home_connecting_help">Looking for your paired PC on the local network.</string>
+    <string name="home_connected">Connected</string>
+    <string name="home_connected_help">Ready to send and receive. LinkDeck stays connected in the background.</string>
+    <string name="home_retrying">Reconnecting…</string>
+    <string name="home_retrying_help">Open LinkDeck on your PC and check that both devices use the same network. We’ll keep trying.</string>
+    <string name="home_changed">Check PC identity</string>
+    <string name="home_changed_help">The PC identity has changed. Verify the PC before pairing again.</string>
+    <string name="home_actions">Quick actions</string>
+    <string name="home_files">Send files</string>
+    <string name="home_files_hint">Choose files or photos to review</string>
+    <string name="home_text">Send text or a link</string>
+    <string name="home_text_hint">Write a message or paste a link</string>
+    <string name="home_receive">Receive from PC</string>
+    <string name="home_receive_hint">Check for files, text and links</string>
+    <string name="home_picker_error">Couldn’t open the file picker. Share files to LinkDeck from another app.</string>
+    <string name="home_limit">Choose fewer files. The limit is %1$d.</string>
+    <string name="home_no_files">No readable files selected. Try another file.</string>
+</resources>

@@ -214,7 +214,7 @@ internal fun destinationRow(context: Context, icon: MobileIcon, title: String, d
 }
 
 internal enum class MobileIcon {
-    LINK, HOME, TRANSFERS, SETTINGS, MONITOR, SEND, RECEIVE, DATA, BELL, PHONE, BACK, FORWARD;
+    LINK, HOME, TRANSFERS, SETTINGS, MONITOR, FILE, SEND, RECEIVE, DATA, BELL, PHONE, BACK, FORWARD;
 
     fun drawable(context: Context, color: Int, size: Int = 22): Drawable {
         val pixels = AppStyle.dp(context, size)
@@ -265,6 +265,12 @@ internal enum class MobileIcon {
                         canvas.drawRoundRect(2f, 3f, 22f, 17f, 2f, 2f, paint)
                         line(12, 17, 12, 21)
                         line(8, 21, 16, 21)
+                    }
+                    FILE -> {
+                        line(5, 2, 14, 2, 19, 7, 19, 22, 5, 22, 5, 2)
+                        line(14, 2, 14, 7, 19, 7)
+                        line(9, 12, 15, 12)
+                        line(9, 16, 13, 16)
                     }
                     SEND -> {
                         line(3, 11, 21, 3, 13, 21, 11, 13, 3, 11)

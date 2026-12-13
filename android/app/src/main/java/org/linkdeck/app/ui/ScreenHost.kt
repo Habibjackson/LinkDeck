@@ -37,4 +37,5 @@ internal object RequestCodes {
     const val PAIRING_SCAN = 2009
     const val CAMERA_PERMISSION = 2010
     const val FILE_ALERTS = 2011
+    const val PICK_FILES = 2012
 }

@@ -7,6 +7,8 @@ import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.Button
 import android.widget.LinearLayout
+import org.linkdeck.app.R
+import org.linkdeck.app.connection.ConnectionState
 
 internal fun pageHeading(context: Context, title: String) =
     AppStyle.label(context, title, 32f, AppStyle.text, medium = true).apply {
@@ -15,31 +17,43 @@ internal fun pageHeading(context: Context, title: String) =
         setPadding(0, AppStyle.dp(context, 10), 0, AppStyle.dp(context, 18))
     }
 
-internal class HomeScreen(context: Context, openConnection: () -> Unit,
-    openTransfers: (receiving: Boolean) -> Unit) {
+internal class HomeScreen(private val context: Context, openConnection: () -> Unit,
+    openTransfers: (receiving: Boolean) -> Unit, chooseFiles: () -> Unit, reconnect: () -> Unit) {
     val content = AppStyle.verticalList(context)
-    private val title = AppStyle.label(context, "PC paired", 23f, AppStyle.onHero, medium = true)
+    private val title = AppStyle.label(context, size = 23f, color = AppStyle.onHero, medium = true).apply {
+        accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+    }
+    private val address = AppStyle.label(context, size = 14f, color = AppStyle.onHeroMuted)
+    private val retry = Button(context).apply {
+        setText(R.string.home_reconnect)
+        tag = AppStyle.PRIMARY_ACTION_TAG
+        setOnClickListener { reconnect() }
+    }
     private val detail = AppStyle.label(context, size = 14f, color = AppStyle.onHeroMuted)
     private val action = Button(context).apply {
-        text = "Manage connection"
+        setText(R.string.home_manage)
         tag = AppStyle.PRIMARY_ACTION_TAG
         setOnClickListener { openConnection() }
     }
     private val quickActions = AppStyle.verticalList(context).apply {
-        addView(AppStyle.label(context, "Quick actions", 18f, AppStyle.text, medium = true).apply {
+        addView(AppStyle.label(context, context.getString(R.string.home_actions), 18f, AppStyle.text, medium = true).apply {
             isAccessibilityHeading = true
             setPadding(0, AppStyle.dp(context, 12), 0, AppStyle.dp(context, 10))
         })
-        addView(destinationRow(context, MobileIcon.SEND, "Send to PC", "Send text or a link") {
+        addView(destinationRow(context, MobileIcon.FILE, context.getString(R.string.home_files),
+            context.getString(R.string.home_files_hint), chooseFiles))
+        addView(destinationRow(context, MobileIcon.SEND, context.getString(R.string.home_text),
+            context.getString(R.string.home_text_hint)) {
             openTransfers(false)
         })
-        addView(destinationRow(context, MobileIcon.RECEIVE, "Receive from PC", "Check for files and links") {
+        addView(destinationRow(context, MobileIcon.RECEIVE, context.getString(R.string.home_receive),
+            context.getString(R.string.home_receive_hint)) {
             openTransfers(true)
         })
     }
 
     init {
-        content.addView(pageHeading(context, "Your PC"))
+        content.addView(pageHeading(context, context.getString(R.string.home_pc)))
         content.addView(AppStyle.card(context).apply {
             background = AppStyle.shape(context, AppStyle.hero, 24)
             val padding = AppStyle.dp(context, 20)
@@ -49,7 +63,10 @@ internal class HomeScreen(context: Context, openConnection: () -> Unit,
                 addView(iconView(context, MobileIcon.MONITOR, AppStyle.onHeroMuted, 26).apply {
                     background = AppStyle.shape(context, 0xFF49366A.toInt(), 15)
                 }, LinearLayout.LayoutParams(AppStyle.dp(context, 50), AppStyle.dp(context, 50)))
-                addView(title, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply {
+                addView(AppStyle.verticalList(context).apply {
+                    addView(title)
+                    addView(address)
+                }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply {
                     marginStart = AppStyle.dp(context, 14)
                 })
             })
@@ -57,6 +74,8 @@ internal class HomeScreen(context: Context, openConnection: () -> Unit,
                 topMargin = AppStyle.dp(context, 15)
                 bottomMargin = AppStyle.dp(context, 9)
             })
+            addView(retry, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            AppStyle.styleTree(retry)
             addView(action, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             AppStyle.styleTree(action)
             action.setTextColor(AppStyle.hero)
@@ -65,9 +84,20 @@ internal class HomeScreen(context: Context, openConnection: () -> Unit,
         content.addView(quickActions)
     }
 
-    fun update(keepConnected: Boolean) {
-        detail.text = if (keepConnected) "Keep connected is on. LinkDeck reconnects in the background."
-            else "Keep connected is off. You can still send and receive on demand."
+    fun update(host: String, state: ConnectionState) {
+        val (heading, help) = when (state) {
+            ConnectionState.ON_DEMAND -> R.string.home_on_demand to R.string.home_on_demand_help
+            ConnectionState.STOPPED -> R.string.home_stopped to R.string.home_stopped_help
+            ConnectionState.CONNECTING -> R.string.home_connecting to R.string.home_connecting_help
+            ConnectionState.CONNECTED -> R.string.home_connected to R.string.home_connected_help
+            ConnectionState.RECONNECTING -> R.string.home_retrying to R.string.home_retrying_help
+            ConnectionState.IDENTITY_CHANGED -> R.string.home_changed to R.string.home_changed_help
+        }
+        address.text = host
+        title.setText(heading)
+        detail.setText(help)
+        retry.visibility = if (state == ConnectionState.RECONNECTING || state == ConnectionState.STOPPED)
+            View.VISIBLE else View.GONE
     }
 }
 

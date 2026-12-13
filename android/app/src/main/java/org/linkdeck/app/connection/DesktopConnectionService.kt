@@ -110,14 +110,23 @@ class DesktopConnectionService : Service() {
                 retryWake.notifyAll()
                 previous
             }
+            session.publish(TrustedDesktopStore(this).current(), ConnectionState.CONNECTING)
             closeInBackground(previousSocket)
         }
         if (intent?.action == ACTION_SYNC && running.get()) {
             TrustedDesktopStore(this).current()?.let(::schedulePhoneDataSync)
         }
-        if (running.compareAndSet(false, true))
+        if (running.compareAndSet(false, true)) {
+            session.publish(TrustedDesktopStore(this).current(), ConnectionState.CONNECTING)
             worker.execute(::connectionLoop)
+        }
         return START_STICKY
+    }
+
+    private fun reportSession(request: Int, desktop: TrustedDesktop, state: ConnectionState) {
+        changesHandler.post {
+            if (running.get() && request == reconnectRequests.get()) session.publish(desktop, state)
+        }
     }
 
     private fun connectionLoop() {
@@ -142,6 +151,7 @@ class DesktopConnectionService : Service() {
                     controlWorker.execute { controlLoop(activeDesktop, generation) }
                     delaySeconds = 2
                     identityChanged = false
+                    reportSession(reconnectRequest, activeDesktop, ConnectionState.CONNECTED)
                     updateNotification("Connected to desktop")
                     synchronized(SelectedMediaCatalog.syncLock) {
                         val catalog = SelectedMediaCatalog(this)
@@ -209,6 +219,8 @@ class DesktopConnectionService : Service() {
                         identityChanged = true
                         delaySeconds = 30
                     }
+                    reportSession(reconnectRequest, desktop, if (identityChanged)
+                        ConnectionState.IDENTITY_CHANGED else ConnectionState.RECONNECTING)
                     updateNotification(if (identityChanged)
                         PairingClient.IDENTITY_CHANGED_MESSAGE else "Reconnecting to desktop")
                 }
@@ -499,6 +511,7 @@ class DesktopConnectionService : Service() {
         changesHandler.removeCallbacksAndMessages(null)
         contentResolver.unregisterContentObserver(changes)
         running.set(false)
+        session.publish(null, ConnectionState.STOPPED)
         fileAlerts.stop()
         connectionGeneration.incrementAndGet()
         closeInBackground(socket, controlSocket)
@@ -519,6 +532,7 @@ class DesktopConnectionService : Service() {
     }
 
     companion object {
+        internal val session = DesktopSession()
         const val ACTION_STOP_RING = "org.linkdeck.app.STOP_RING"
         const val ACTION_STOP = "org.linkdeck.app.STOP_CONNECTION"
         const val ACTION_RECONNECT = "org.linkdeck.app.RECONNECT"

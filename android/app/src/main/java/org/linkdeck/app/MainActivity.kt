@@ -2,6 +2,7 @@ package org.linkdeck.app
 
 import android.Manifest
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -13,6 +14,7 @@ import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import com.journeyapps.barcodescanner.ScanIntentResult
 import com.journeyapps.barcodescanner.ScanOptions
+import org.linkdeck.app.connection.ConnectionState
 import org.linkdeck.app.connection.DesktopConnectionService
 import org.linkdeck.app.connection.IncomingFileAlerts
 import org.linkdeck.app.pairing.PairingCode
@@ -79,7 +81,8 @@ class MainActivity : Activity(), ScreenHost {
         desktopFilesCard = DesktopFilesCard(this)
         connectionSettings = ConnectionSettingsCard(this, { navigate(MobilePage.PAIRING) },
             connectCard::checkConnection, ::refreshConnection)
-        home = HomeScreen(this, { navigate(MobilePage.CONNECTION) }, ::openTransfers)
+        home = HomeScreen(this, { navigate(MobilePage.CONNECTION) }, ::openTransfers,
+            ::pickFiles, ::reconnectFromHome)
         transfers = TransferScreen(this, shareCard, desktopFilesCard) {
             layout.showStatus("")
             layout.scrollToTop(MobilePage.TRANSFERS)
@@ -106,7 +109,10 @@ class MainActivity : Activity(), ScreenHost {
         refreshConnection()
         showPage(savedInstanceState?.getString("page")?.let(MobilePage::valueOf) ?: MobilePage.HOME)
         if (savedInstanceState == null || page == MobilePage.PAIRING) readPairingLink(intent)
-        readSharedIntent(intent, open = savedInstanceState == null)
+        if (savedInstanceState == null) readSharedIntent(intent)
+        else savedInstanceState.getStringArrayList("reviewFiles")?.let { files ->
+            shareCard.offerSharedItems(files.map(Uri::parse), savedInstanceState.getString("reviewMime"))
+        }
         if (savedInstanceState == null) reviewIncomingFiles(intent)
     }
 
@@ -137,13 +143,71 @@ class MainActivity : Activity(), ScreenHost {
         }
         page = target
         if (page == MobilePage.NOTIFICATIONS) notificationsCard.refresh()
+        if (page == MobilePage.HOME) updateHome()
         if (page == MobilePage.CONNECTION) connectionSettings.update()
         if (target == MobilePage.TRANSFERS && transfers.isReceiving) desktopFilesCard.refresh()
         layout.show(page, activeTab = backStack.firstOrNull()?.tab ?: page.tab, pairingOnly = pairingOnly)
         if (Build.VERSION.SDK_INT >= 33) updateBackCallback()
     }
 
+    private val sessionObserver: () -> Unit = {
+        if (page == MobilePage.HOME) updateHome()
+        if (page == MobilePage.CONNECTION) connectionSettings.update()
+    }
+
+    private fun updateHome() {
+        val desktop = trustedStore.current() ?: return
+        home.update(desktop.host, DesktopConnectionService.session.stateFor(desktop,
+            trustedStore.autoConnectEnabled()))
+    }
+
+    private fun reconnectFromHome() {
+        val desktop = trustedStore.current() ?: return
+        val state = DesktopConnectionService.session.stateFor(desktop, trustedStore.autoConnectEnabled())
+        if (state != ConnectionState.STOPPED && state != ConnectionState.RECONNECTING) return
+        if (!localNetworkReady()) return
+        try {
+            startBackgroundConnection(reconnect = true)
+            showStatus("")
+        } catch (_: RuntimeException) {
+            showStatus(getString(R.string.home_retry_error))
+        }
+    }
+
+    private fun pickFiles() {
+        val picker = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+        }
+        try {
+            startActivityForResult(picker, RequestCodes.PICK_FILES)
+        } catch (_: ActivityNotFoundException) {
+            showStatus(getString(R.string.home_picker_error))
+        }
+    }
+
+    private fun reviewPickedFiles(result: Intent) {
+        val clip = result.clipData
+        if ((clip?.itemCount ?: 0) > ShareCard.MAX_SHARED_ITEMS) {
+            showStatus(getString(R.string.home_limit, ShareCard.MAX_SHARED_ITEMS))
+            return
+        }
+        val files = buildList {
+            if (clip != null) {
+                for (i in 0 until clip.itemCount) clip.getItemAt(i).uri?.let(::add)
+            } else result.data?.let(::add)
+        }.distinct()
+        if (files.isEmpty() || files.any { it.scheme != "content" }) {
+            showStatus(getString(R.string.home_no_files))
+            return
+        }
+        openTransfers(false)
+        shareCard.offerSharedItems(files, result.type)
+    }
+
     private fun openTransfers(receiving: Boolean) {
+        if (!receiving) shareCard.showTextFirst()
         if (page == MobilePage.TRANSFERS && receiving) desktopFilesCard.refresh()
         transfers.show(receiving)
         navigate(MobilePage.TRANSFERS)
@@ -181,6 +245,10 @@ class MainActivity : Activity(), ScreenHost {
         outState.putStringArrayList("backStack", ArrayList(backStack.map { it.name }))
         outState.putBoolean("receiving", transfers.isReceiving)
         outState.putString("draft", shareCard.draftText())
+        if (shareCard.pendingReview.isNotEmpty()) {
+            outState.putStringArrayList("reviewFiles", ArrayList(shareCard.pendingReview.map(Uri::toString)))
+            outState.putString("reviewMime", shareCard.reviewMime)
+        }
         outState.putBoolean("shareAfterPairing", shareAfterPairing)
     }
 
@@ -200,6 +268,8 @@ class MainActivity : Activity(), ScreenHost {
     @Deprecated("Android Activity result callback is sufficient without an AndroidX dependency")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == RequestCodes.PICK_FILES && resultCode == RESULT_OK && data != null)
+            reviewPickedFiles(data)
         if (requestCode == RequestCodes.SAVE_FOLDER && resultCode == RESULT_OK)
             desktopFilesCard.onSaveFolderChosen(data)
         if (requestCode == RequestCodes.PAIRING_SCAN) {
@@ -233,6 +303,16 @@ class MainActivity : Activity(), ScreenHost {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (!hasFocus && ::shareCard.isInitialized) shareCard.clipboard.stop()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        DesktopConnectionService.session.observe(sessionObserver)
+    }
+
+    override fun onStop() {
+        DesktopConnectionService.session.remove(sessionObserver)
+        super.onStop()
     }
 
     override fun onPause() {
@@ -336,7 +416,7 @@ class MainActivity : Activity(), ScreenHost {
 
     private fun refreshConnection() {
         val paired = trustedStore.current() != null
-        home.update(trustedStore.autoConnectEnabled())
+        updateHome()
         connectionSettings.update()
         connectCard.update(paired)
         if (!paired && page != MobilePage.PAIRING) showPage(MobilePage.PAIRING)
@@ -349,17 +429,17 @@ class MainActivity : Activity(), ScreenHost {
                 == PackageManager.PERMISSION_GRANTED)
 
     /** Shows text and files received through Android's Share sheet for review. */
-    private fun readSharedIntent(intent: Intent, open: Boolean = true) {
+    private fun readSharedIntent(intent: Intent) {
         if (intent.action != Intent.ACTION_SEND && intent.action != Intent.ACTION_SEND_MULTIPLE) return
         val text = intent.getStringExtra(Intent.EXTRA_TEXT)
         val uris = sharedUris(intent)
         val clipCount = intent.clipData?.itemCount ?: 0
         val shared = uris.filter { it.scheme == "content" }.take(ShareCard.MAX_SHARED_ITEMS)
-        if (open && (text != null || shared.isNotEmpty())) {
+        if (text != null || shared.isNotEmpty()) {
             shareAfterPairing = trustedStore.current() == null
             if (!shareAfterPairing) openTransfers(false)
         }
-        if (open && text != null) {
+        if (text != null) {
             if (text.toByteArray(Charsets.UTF_8).size <= ShareCard.MAX_TEXT_BYTES) {
                 shareCard.showSharedText(text)
                 if (!shareAfterPairing) showStatus("Review the text, then tap Send to PC")
@@ -367,10 +447,10 @@ class MainActivity : Activity(), ScreenHost {
         }
         if (shared.isNotEmpty()) {
             shareCard.offerSharedItems(shared, intent.type)
-            if (open && (clipCount > ShareCard.MAX_SHARED_ITEMS || uris.size > ShareCard.MAX_SHARED_ITEMS))
+            if (clipCount > ShareCard.MAX_SHARED_ITEMS || uris.size > ShareCard.MAX_SHARED_ITEMS)
                 showStatus("Only the first 20 items can be sent at once")
         }
-        if (open && shareAfterPairing) showStatus("Pair a PC to continue sharing")
+        if (shareAfterPairing) showStatus("Pair a PC to continue sharing")
     }
 
     /** Collects the distinct URIs of a share from its clip data and stream extra. */
