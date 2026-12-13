@@ -345,6 +345,22 @@ void NetworkPairingTest::pairsOnlyAfterDesktopApprovalAndRevokes()
     QVERIFY(repository.notifications().first().removedAt.isEmpty());
 
     posted.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    // Android refreshed a reply token after reconnect. Keep it usable without
+    // announcing the same message again, including on a timestamp-only refresh.
+    const auto actionId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    posted.body.insert("actions", QJsonArray{QJsonObject{{"id", actionId}, {"label", "Reply"}, {"reply", true}}});
+    for (int i = 0; i < 2; ++i) {
+        posted.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        if (i) posted.body.insert("postedAtMs", posted.body.value("postedAtMs").toDouble() + 1);
+        client.write(protocol::encodeFrame(posted));
+        QTRY_VERIFY_WITH_TIMEOUT(client.bytesAvailable() > 0, 3000);
+        received.clear();
+        QVERIFY(decoder.feed(client.readAll(), &received, &error));
+        QCOMPARE(received.front().kind, QStringLiteral("response"));
+        QCOMPARE(alertSpy.size(), 0);
+        QVERIFY(repository.notifications().first().actionsJson.contains(actionId));
+    }
+    posted.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
     QVERIFY(repository.setNotificationMuted("org.example.chat", "Chat", true));
     posted.body.insert(QStringLiteral("title"), QStringLiteral("Muted alert"));
     client.write(protocol::encodeFrame(posted));

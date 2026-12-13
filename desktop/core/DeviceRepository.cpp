@@ -427,8 +427,9 @@ bool DeviceRepository::clearOutgoingShares()
 }
 
 NotificationWriteResult DeviceRepository::upsertNotification(
-    const PhoneNotification &notification)
+    const PhoneNotification &notification, bool *newContent)
 {
+    if (newContent) *newContent = false;
     if (!m_database.isOpen() || notification.deviceId.isEmpty()
         || notification.sourceKey.isEmpty() || notification.sourceKey.size() > 512
         || notification.packageName.isEmpty() || notification.packageName.size() > 256
@@ -477,8 +478,18 @@ NotificationWriteResult DeviceRepository::upsertNotification(
     write.addBindValue(notification.postedAt);
     write.addBindValue(notification.appIconPng);
     write.addBindValue(notification.actionsJson);
-    if (write.exec())
+    if (write.exec()) {
+        // Android may refresh timestamps, icons and action tokens immediately
+        // after reconciliation. Update the card without another system alert.
+        if (newContent && !dismissed) {
+            const bool repost = exists && !previous.value(5).isNull()
+                && previous.value(4).toString() != notification.postedAt;
+            *newContent = !exists || repost || previous.value(0).toString() != notification.packageName
+                || previous.value(2).toString() != notification.title
+                || previous.value(3).toString() != notification.body;
+        }
         return dismissed ? NotificationWriteResult::Unchanged : NotificationWriteResult::Changed;
+    }
     m_error = write.lastError().text();
     return NotificationWriteResult::Error;
 }

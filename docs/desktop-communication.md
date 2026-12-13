@@ -77,7 +77,9 @@ Native desktop alerts include these details using the
 [desktop notification specification](https://specifications.freedesktop.org/notification/latest-single/).
 Bodies are escaped for markup, and icon files live in a private temporary
 directory. Snapshot reconciliation updates the app without replaying old
-notifications as new alerts.
+notifications as new alerts. Live updates that only refresh the app label,
+icon, action tokens or posting time also stay silent for an active notification.
+A new notification or changed title or message can still trigger an alert.
 
 ## Verification on 2026-11-01
 

@@ -150,8 +150,9 @@ void NetworkServer::handleNotificationUpsert(QSslSocket *socket, Session &sessio
     }
     const QString postedAt = QDateTime::fromMSecsSinceEpoch(qint64(postedAtMs),
         QTimeZone::UTC).toString(Qt::ISODateWithMs);
+    bool newContent = false;
     const auto changed = m_repository->upsertNotification({session.deviceId,
-        sourceKey, packageName, app, title, body, postedAt, {}, appIcon, actionsJson});
+        sourceKey, packageName, app, title, body, postedAt, {}, appIcon, actionsJson}, &newContent);
     if (changed == NotificationWriteResult::Error) {
         sendError(socket, frame.id, QStringLiteral("RETRY_LATER"),
             QStringLiteral("Cannot save notification"));
@@ -163,7 +164,7 @@ void NetworkServer::handleNotificationUpsert(QSslSocket *socket, Session &sessio
     if (changed == NotificationWriteResult::Changed) {
         emit notificationsChanged();
         // A reconnect snapshot replays existing notifications, so it stays silent.
-        if (!session.snapshotOpen && !m_repository->mutedNotificationApps().contains(packageName))
+        if (!session.snapshotOpen && newContent && !m_repository->mutedNotificationApps().contains(packageName))
             emit notificationArrived(app, title, body, appIcon);
     }
 }

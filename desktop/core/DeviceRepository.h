@@ -152,7 +152,8 @@ public:
         const QString &fileId) const;
     bool removeOutgoingFile(const QString &deviceId, const QString &fileId,
         const QString &finalState = QStringLiteral("completed"));
-    NotificationWriteResult upsertNotification(const PhoneNotification &notification);
+    NotificationWriteResult upsertNotification(const PhoneNotification &notification,
+        bool *newContent = nullptr);
     NotificationWriteResult removeNotification(const QString &deviceId,
         const QString &sourceKey);
     bool removeNotificationsExcept(const QString &deviceId,
