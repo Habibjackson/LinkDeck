@@ -23,17 +23,17 @@ class PhoneMediaLibrary(private val context: Context) {
         get() = preferences.getBoolean("enabled", false)
         set(value) { check(preferences.edit().putBoolean("enabled", value).commit()) }
 
-    fun hasAccess(): Boolean {
-        val permissions = if (Build.VERSION.SDK_INT >= 34) arrayOf(
+    internal fun permissions(): Array<String> =
+        if (Build.VERSION.SDK_INT >= 34) arrayOf(
             Manifest.permission.READ_MEDIA_IMAGES,
             Manifest.permission.READ_MEDIA_VIDEO,
             Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
         ) else if (Build.VERSION.SDK_INT >= 33) arrayOf(
             Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO,
         ) else arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
-        return permissions.any {
-            context.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED
-        }
+
+    fun hasAccess(): Boolean = permissions().any {
+        context.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED
     }
 
     private fun canReadType(permission: String): Boolean =

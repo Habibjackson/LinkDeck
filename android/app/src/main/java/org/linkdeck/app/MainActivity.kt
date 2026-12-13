@@ -16,9 +16,6 @@ import com.journeyapps.barcodescanner.ScanOptions
 import org.linkdeck.app.connection.DesktopConnectionService
 import org.linkdeck.app.connection.IncomingFileAlerts
 import org.linkdeck.app.pairing.PairingCode
-import org.linkdeck.app.pairing.PhoneMediaLibrary
-import org.linkdeck.app.pairing.PhonePeople
-import org.linkdeck.app.pairing.SelectedMediaCatalog
 import org.linkdeck.app.pairing.TrustedDesktopStore
 import org.linkdeck.app.ui.AppStyle
 import org.linkdeck.app.ui.ConnectCard
@@ -28,9 +25,8 @@ import org.linkdeck.app.ui.MobilePage
 import org.linkdeck.app.ui.ConnectionSettingsCard
 import org.linkdeck.app.ui.DesktopFilesCard
 import org.linkdeck.app.ui.NotificationsCard
-import org.linkdeck.app.ui.PeopleCard
+import org.linkdeck.app.ui.PhoneDataCards
 import org.linkdeck.app.ui.PhoneControlsCard
-import org.linkdeck.app.ui.PhotosCard
 import org.linkdeck.app.ui.RequestCodes
 import org.linkdeck.app.ui.ScreenHost
 import org.linkdeck.app.ui.ShareCard
@@ -53,8 +49,7 @@ class MainActivity : Activity(), ScreenHost {
     private lateinit var wallpaperCard: WallpaperCard
     private lateinit var notificationsCard: NotificationsCard
     private lateinit var shareCard: ShareCard
-    private lateinit var photosCard: PhotosCard
-    private lateinit var peopleCard: PeopleCard
+    private lateinit var phoneData: PhoneDataCards
     private lateinit var desktopFilesCard: DesktopFilesCard
     private val worker = Executors.newFixedThreadPool(2)
 
@@ -77,8 +72,7 @@ class MainActivity : Activity(), ScreenHost {
                 openTransfers(false)
             } else if (page == MobilePage.PAIRING) navigate(MobilePage.HOME)
         }
-        photosCard = PhotosCard(this)
-        peopleCard = PeopleCard(this)
+        phoneData = PhoneDataCards(this)
         shareCard = ShareCard(this)
         wallpaperCard = WallpaperCard(this)
         notificationsCard = NotificationsCard(this)
@@ -100,7 +94,7 @@ class MainActivity : Activity(), ScreenHost {
         layout.register(MobilePage.SETTINGS, settingsScreen(this, ::navigate))
         registerDetails(MobilePage.PAIRING, connectCard.card)
         registerDetails(MobilePage.CONNECTION, connectionSettings.card)
-        registerDetails(MobilePage.PHONE_DATA, photosCard.card, peopleCard.card)
+        registerDetails(MobilePage.PHONE_DATA, *phoneData.cards)
         registerDetails(MobilePage.NOTIFICATIONS, notificationsCard.card)
         registerDetails(MobilePage.PHONE_CONTROLS, PhoneControlsCard(this).card, wallpaperCard.card)
 
@@ -284,38 +278,9 @@ class MainActivity : Activity(), ScreenHost {
                         else "Allow local network access in Android settings to connect.")
                 }
             }
-            RequestCodes.MEDIA_PERMISSION -> {
-                val library = PhoneMediaLibrary(this)
-                if (library.hasAccess()) {
-                    // The grant may cover a different set of photos than before.
-                    synchronized(SelectedMediaCatalog.syncLock) {
-                        SelectedMediaCatalog(this).clearLocalAccess()
-                    }
-                    library.enabled = true
-                    showStatus("Syncing allowed photos to PC")
-                    requestPhoneDataSync()
-                } else showStatus("Photo access was not granted")
-                refreshPhoneDataControls()
-            }
             RequestCodes.WALLPAPER_PERMISSION -> wallpaperCard.updateStatus()
-            RequestCodes.CONTACTS_PERMISSION -> {
-                val people = PhonePeople(this)
-                if (people.canReadContacts()) {
-                    people.contactsEnabled = true
-                    showStatus("Syncing contacts to PC")
-                    requestPhoneDataSync()
-                } else showStatus("Contact access was not granted")
-                refreshPhoneDataControls()
-            }
-            RequestCodes.CALLS_PERMISSION -> {
-                val people = PhonePeople(this)
-                if (people.canReadCalls()) {
-                    people.callsEnabled = true
-                    showStatus("Syncing recent calls to PC")
-                    requestPhoneDataSync()
-                } else showStatus("Recent call access was not granted")
-                refreshPhoneDataControls()
-            }
+            RequestCodes.MEDIA_PERMISSION, RequestCodes.CONTACTS_PERMISSION,
+            RequestCodes.CALLS_PERMISSION -> phoneData.permissionResult(requestCode)
         }
     }
 
@@ -366,8 +331,7 @@ class MainActivity : Activity(), ScreenHost {
     }
 
     override fun refreshPhoneDataControls() {
-        photosCard.update()
-        peopleCard.update()
+        phoneData.update()
     }
 
     private fun refreshConnection() {

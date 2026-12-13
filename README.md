@@ -311,9 +311,17 @@ cd android
 The debug APK is for local testing. It requests internet and, on API 37+, local
 network access. Notification forwarding is off until the user grants listener
 access in Android settings, enables forwarding, and selects source apps in
-LinkDeck. Photo browsing requests Android's media permissions only when tapped;
-Android 14+ offers all or selected photos. Contacts and recent calls have
-separate permission buttons and can be stopped in the app. `READ_CALL_LOG` is
+LinkDeck.
+
+In **Settings → Phone data**, choose separately whether to share photos and
+videos, contacts or recent calls. All three are optional. Android asks for
+access when you tap **Allow**. On Android 14 and later you can select specific
+photos and videos. If you decline, retry from that card or choose **Open
+Android settings → Permissions**. If sharing is off, return to LinkDeck and
+tap **Share** to start it. If sharing is paused, restoring access resumes it.
+**Turn off** stops sharing without changing Android permissions.
+
+`READ_CALL_LOG` is
 restricted by [Google Play policy](https://support.google.com/googleplay/android-developer/answer/10208820),
 so a store release needs an approved declaration or a different product design.
 The policy lists cross-device call synchronization as a possible exception,

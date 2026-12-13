@@ -1,0 +1,36 @@
+<resources>
+    <string name="phone_data_media_title">Photos and videos</string>
+    <string name="phone_data_media_name">photos and videos</string>
+    <string name="phone_data_select_media">Choose all or selected photos and videos for previews on your PC.</string>
+    <string name="phone_data_media_info">Allow media access to show photo and video previews on your PC.</string>
+    <string name="phone_data_contacts_title">Contacts</string>
+    <string name="phone_data_contacts_name">contacts</string>
+    <string name="phone_data_contacts_info">Use Contacts access to show names, phone numbers and contact pictures on your PC.</string>
+    <string name="phone_data_calls_title">Recent calls</string>
+    <string name="phone_data_calls_name">recent calls</string>
+    <string name="phone_data_calls_info">Use Call logs access to show recent numbers, call times and missed calls on your PC.</string>
+    <string name="phone_data_all_media">All photos and videos</string>
+    <string name="phone_data_some_videos">All photos and selected videos</string>
+    <string name="phone_data_some_photos">All videos and selected photos</string>
+    <string name="phone_data_all_photos">All photos</string>
+    <string name="phone_data_all_videos">All videos</string>
+    <string name="phone_data_selected">Selected photos and videos only</string>
+    <string name="phone_data_turn_off">Turn off</string>
+    <string name="phone_data_stop_description">Stop sharing %1$s with PC</string>
+    <string name="phone_data_pair_first">Pair a PC first</string>
+    <string name="phone_data_settings">Open Android settings</string>
+    <string name="phone_data_settings_description">Manage %1$s access in Android settings</string>
+    <string name="phone_data_settings_route">Open Android Settings → Apps → LinkDeck → Permissions</string>
+    <string name="phone_data_sharing_feedback">Sharing %1$s with PC</string>
+    <string name="phone_data_stopped">Stopped sharing %1$s. Your PC updates when connected.</string>
+    <string name="phone_data_off">Off · Optional</string>
+    <string name="phone_data_declined">Off · Try again or open Permissions in Android settings.</string>
+    <string name="phone_data_ready_media">Off · Android access granted · %1$s</string>
+    <string name="phone_data_ready">Off · Android access granted</string>
+    <string name="phone_data_paused">Paused · Restore access in Permissions to resume sharing.</string>
+    <string name="phone_data_sharing_media">Sharing · %1$s</string>
+    <string name="phone_data_sharing">Sharing with PC</string>
+    <string name="phone_data_share">Share %1$s</string>
+    <string name="phone_data_retry">Retry %1$s access</string>
+    <string name="phone_data_allow">Allow %1$s on PC</string>
+</resources>

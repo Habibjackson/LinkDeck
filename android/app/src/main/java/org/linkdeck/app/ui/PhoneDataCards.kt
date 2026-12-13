@@ -1,6 +1,8 @@
 package org.linkdeck.app.ui
 
 import android.Manifest
+import android.content.ActivityNotFoundException
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -8,169 +10,148 @@ import android.os.Build
 import android.provider.Settings
 import android.view.View
 import android.widget.Button
-import android.widget.LinearLayout
-import android.widget.TextView
+import androidx.core.content.edit
+import org.linkdeck.app.R
 import org.linkdeck.app.pairing.PhoneMediaLibrary
 import org.linkdeck.app.pairing.PhonePeople
+import org.linkdeck.app.pairing.SelectedMediaCatalog
 
-/** Photo sharing: Android's permission prompt decides all or selected photos. */
-internal class PhotosCard(private val host: ScreenHost) {
+internal class PhoneDataCards(private val host: ScreenHost) {
     private val context = host.activity
-    val card: LinearLayout = AppStyle.card(context, "Photos on PC")
-    private val accessStatus = TextView(context)
-    private val stopButton = Button(context).apply {
-        text = "Turn off"
-        contentDescription = "Stop showing photos on PC"
-        tag = AppStyle.INLINE_ACTION_TAG
-        setOnClickListener {
-            PhoneMediaLibrary(context).enabled = false
-            host.refreshPhoneDataControls()
-            host.showStatus("Photo sharing stopped; PC updates when connected")
-            host.requestPhoneDataSync()
-        }
-    }
-    private val allowButton = Button(context).apply {
-        text = "Allow photos on PC"
-        setOnClickListener {
-            if (host.trustedStore.current() == null) {
-                host.showStatus("Pair a desktop first")
-                return@setOnClickListener
-            }
-            val permissions = if (Build.VERSION.SDK_INT >= 34) arrayOf(
-                Manifest.permission.READ_MEDIA_IMAGES,
-                Manifest.permission.READ_MEDIA_VIDEO,
-                Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
-            ) else if (Build.VERSION.SDK_INT >= 33) arrayOf(
-                Manifest.permission.READ_MEDIA_IMAGES,
-                Manifest.permission.READ_MEDIA_VIDEO,
-            ) else arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
-            host.activity.requestPermissions(permissions, RequestCodes.MEDIA_PERMISSION)
-        }
-    }
-    private val settingsButton = Button(context).apply {
-        text = "Change photo access in Android settings"
-        setOnClickListener {
-            context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                Uri.parse("package:${context.packageName}")))
-        }
+    private val library = PhoneMediaLibrary(context)
+    private val people = PhonePeople(context)
+    private val denials = context.getSharedPreferences("phone_data_denials", Context.MODE_PRIVATE)
+
+    private val features = listOf(
+        Feature(context.getString(R.string.phone_data_media_title), context.getString(R.string.phone_data_media_name), RequestCodes.MEDIA_PERMISSION,
+            if (Build.VERSION.SDK_INT >= 34) context.getString(R.string.phone_data_select_media)
+            else context.getString(R.string.phone_data_media_info),
+            library.permissions(), library::enabled, library::hasAccess, ::photoScope),
+        Feature(context.getString(R.string.phone_data_contacts_title), context.getString(R.string.phone_data_contacts_name), RequestCodes.CONTACTS_PERMISSION,
+            context.getString(R.string.phone_data_contacts_info),
+            arrayOf(Manifest.permission.READ_CONTACTS), people::contactsEnabled, people::canReadContacts),
+        Feature(context.getString(R.string.phone_data_calls_title), context.getString(R.string.phone_data_calls_name), RequestCodes.CALLS_PERMISSION,
+            context.getString(R.string.phone_data_calls_info),
+            arrayOf(Manifest.permission.READ_CALL_LOG), people::callsEnabled, people::canReadCalls),
+    )
+
+    val cards = features.map { it.card }.toTypedArray()
+
+    fun update() = features.forEach { it.update() }
+
+    fun permissionResult(code: Int) {
+        val feature = features.first { it.code == code }
+        val granted = feature.hasAccess()
+        denials.edit { putBoolean(feature.key, !granted) }
+        if (granted && host.trustedStore.current() != null) feature.share(true)
+        else feature.update()
     }
 
-    init {
-        card.addView(TextView(context).apply {
-            text = "Choose all or selected photos in Android. Your PC shows previews, and originals stay on your phone."
-        })
-        card.addView(AppStyle.accessRow(accessStatus, stopButton))
-        card.addView(allowButton)
-        card.addView(settingsButton)
-    }
-
-    fun update() {
-        val library = PhoneMediaLibrary(context)
-        val enabled = library.enabled
-        val granted = library.hasAccess()
-        accessStatus.text = accessLabel(library)
-        allowButton.visibility = if (!enabled || !granted) View.VISIBLE else View.GONE
-        settingsButton.visibility = if (enabled && granted) View.VISIBLE else View.GONE
-        stopButton.visibility = if (enabled) View.VISIBLE else View.GONE
-    }
-
-    private fun granted(permission: String): Boolean =
-        context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
-
-    private fun accessLabel(library: PhoneMediaLibrary): String {
-        if (!library.enabled) return "Photo sharing is off"
-        if (!library.hasAccess()) return "Photo permission removed in Android settings"
-        if (Build.VERSION.SDK_INT < 33)
-            return "All photos and videos can appear on PC"
+    private fun photoScope(): String {
+        fun granted(permission: String) =
+            context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+        if (Build.VERSION.SDK_INT < 33) return context.getString(R.string.phone_data_all_media)
         val images = granted(Manifest.permission.READ_MEDIA_IMAGES)
         val videos = granted(Manifest.permission.READ_MEDIA_VIDEO)
+        val selected = Build.VERSION.SDK_INT >= 34 &&
+            granted(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
         return when {
-            images && videos -> "All photos and videos can appear on PC"
-            Build.VERSION.SDK_INT >= 34
-                && granted(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) ->
-                "Only photos and videos selected in Android can appear on PC"
-            images -> "All photos can appear on PC"
-            else -> "All videos can appear on PC"
+            images && videos -> context.getString(R.string.phone_data_all_media)
+            images && selected -> context.getString(R.string.phone_data_some_videos)
+            videos && selected -> context.getString(R.string.phone_data_some_photos)
+            images -> context.getString(R.string.phone_data_all_photos)
+            videos -> context.getString(R.string.phone_data_all_videos)
+            else -> context.getString(R.string.phone_data_selected)
         }
     }
-}
 
-/** Contact and recent-call sharing, each behind its own Android permission. */
-internal class PeopleCard(private val host: ScreenHost) {
-    private val context = host.activity
-    val card: LinearLayout = AppStyle.card(context, "Contacts and recent calls")
-    private val contactsStatus = TextView(context)
-    private val callsStatus = TextView(context)
-    private val contactsStopButton = Button(context).apply {
-        text = "Turn off"
-        contentDescription = "Stop sharing contacts with PC"
-        tag = AppStyle.INLINE_ACTION_TAG
-        setOnClickListener {
-            PhonePeople(context).contactsEnabled = false
-            host.refreshPhoneDataControls()
-            host.showStatus("Contact sharing stopped; PC updates when connected")
+    private inner class Feature(
+        title: String,
+        private val name: String,
+        val code: Int,
+        description: String,
+        private val permissions: Array<String>,
+        private val enabled: kotlin.reflect.KMutableProperty0<Boolean>,
+        val hasAccess: () -> Boolean,
+        private val scope: (() -> String)? = null,
+    ) {
+        val key = "denied_$code"
+        private val status = AppStyle.label(context).apply {
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            setPadding(0, AppStyle.dp(context, 8), 0, 0)
+        }
+        private val stop = Button(context).apply {
+            text = context.getString(R.string.phone_data_turn_off)
+            contentDescription = context.getString(R.string.phone_data_stop_description, name)
+            tag = AppStyle.INLINE_ACTION_TAG
+            setOnClickListener { share(false) }
+        }
+        private val allow = Button(context).apply {
+            setOnClickListener {
+                host.showStatus("")
+                when {
+                    host.trustedStore.current() == null -> host.showStatus(context.getString(R.string.phone_data_pair_first))
+                    hasAccess() -> share(true)
+                    else -> host.activity.requestPermissions(permissions, code)
+                }
+            }
+        }
+        private val settings = Button(context).apply {
+            text = context.getString(R.string.phone_data_settings)
+            contentDescription = context.getString(R.string.phone_data_settings_description, name)
+            setOnClickListener {
+                try {
+                    context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.fromParts("package", context.packageName, null)))
+                } catch (_: ActivityNotFoundException) {
+                    host.showStatus(context.getString(R.string.phone_data_settings_route))
+                }
+            }
+        }
+        val card = AppStyle.card(context, title).apply {
+            addView(AppStyle.label(context, description))
+            addView(AppStyle.accessRow(status, stop))
+            addView(allow)
+            addView(settings)
+        }
+
+        fun share(value: Boolean) {
+            if (value && code == RequestCodes.MEDIA_PERMISSION) {
+                // The grant may cover a different set of photos than before.
+                synchronized(SelectedMediaCatalog.syncLock) {
+                    SelectedMediaCatalog(context).clearLocalAccess()
+                }
+            }
+            enabled.set(value)
+            update()
+            host.showStatus(if (value) context.getString(R.string.phone_data_sharing_feedback, name)
+                else context.getString(R.string.phone_data_stopped, name))
             host.requestPhoneDataSync()
         }
-    }
-    private val contactsAllowButton = Button(context).apply {
-        text = "Allow contacts on PC"
-        setOnClickListener {
-            requestWhenPaired(Manifest.permission.READ_CONTACTS, RequestCodes.CONTACTS_PERMISSION)
-        }
-    }
-    private val callsStopButton = Button(context).apply {
-        text = "Turn off"
-        contentDescription = "Stop sharing recent calls with PC"
-        tag = AppStyle.INLINE_ACTION_TAG
-        setOnClickListener {
-            PhonePeople(context).callsEnabled = false
-            host.refreshPhoneDataControls()
-            host.showStatus("Recent call sharing stopped; PC updates when connected")
-            host.requestPhoneDataSync()
-        }
-    }
-    private val callsAllowButton = Button(context).apply {
-        text = "Allow recent calls on PC"
-        setOnClickListener {
-            requestWhenPaired(Manifest.permission.READ_CALL_LOG, RequestCodes.CALLS_PERMISSION)
-        }
-    }
 
-    init {
-        card.addView(TextView(context).apply {
-            text = "Choose which information can appear on your PC."
-        })
-        card.addView(AppStyle.accessRow(contactsStatus, contactsStopButton))
-        card.addView(contactsAllowButton)
-        card.addView(AppStyle.accessRow(callsStatus, callsStopButton))
-        card.addView(callsAllowButton)
-    }
-
-    fun update() {
-        val people = PhonePeople(context)
-        val contactsGranted = people.canReadContacts()
-        val callsGranted = people.canReadCalls()
-        contactsStatus.text = if (people.contactsEnabled && contactsGranted)
-            "Contacts can appear on PC"
-        else if (people.contactsEnabled) "Contact permission removed in Android settings"
-        else "Contact sharing is off"
-        callsStatus.text = if (people.callsEnabled && callsGranted)
-            "Recent calls can appear on PC"
-        else if (people.callsEnabled) "Call permission removed in Android settings"
-        else "Recent call sharing is off"
-        contactsAllowButton.visibility = if (!people.contactsEnabled || !contactsGranted)
-            View.VISIBLE else View.GONE
-        callsAllowButton.visibility = if (!people.callsEnabled || !callsGranted)
-            View.VISIBLE else View.GONE
-        contactsStopButton.visibility = if (people.contactsEnabled) View.VISIBLE else View.GONE
-        callsStopButton.visibility = if (people.callsEnabled) View.VISIBLE else View.GONE
-    }
-
-    private fun requestWhenPaired(permission: String, requestCode: Int) {
-        if (host.trustedStore.current() == null) {
-            host.showStatus("Pair a desktop first")
-            return
+        fun update() {
+            val sharing = enabled.get()
+            val granted = hasAccess()
+            val denied = denials.getBoolean(key, false)
+            if (granted && denied) denials.edit { remove(key) }
+            val state = SharingState.from(sharing, granted, denied)
+            status.text = when (state) {
+                SharingState.OFF -> context.getString(R.string.phone_data_off)
+                SharingState.DENIED -> context.getString(R.string.phone_data_declined)
+                SharingState.READY -> if (scope != null) context.getString(R.string.phone_data_ready_media, scope())
+                    else context.getString(R.string.phone_data_ready)
+                SharingState.PAUSED -> context.getString(R.string.phone_data_paused)
+                SharingState.SHARING -> if (scope != null) context.getString(R.string.phone_data_sharing_media, scope())
+                    else context.getString(R.string.phone_data_sharing)
+            }
+            allow.text = when (state) {
+                SharingState.READY -> context.getString(R.string.phone_data_share, name)
+                SharingState.DENIED, SharingState.PAUSED -> context.getString(R.string.phone_data_retry, name)
+                else -> context.getString(R.string.phone_data_allow, name)
+            }
+            stop.visibility = if (sharing) View.VISIBLE else View.GONE
+            allow.visibility = if (state == SharingState.SHARING) View.GONE else View.VISIBLE
+            settings.visibility = if (state.showSettings(scope != null)) View.VISIBLE else View.GONE
         }
-        host.activity.requestPermissions(arrayOf(permission), requestCode)
     }
 }
