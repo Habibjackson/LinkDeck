@@ -1,0 +1,150 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Layouts
+import QtQuick.Templates as T
+
+// Top navigation: Calls, Messages and Photos tabs plus the active-call,
+// transfers and settings buttons.
+Item {
+    id: header
+    property int page: 0
+    signal pageRequested(int target)
+    signal activeCallsRequested
+    implicitHeight: Theme.headerHeight
+
+
+    Rectangle {
+        anchors.fill: parent
+        color: Theme.header
+    }
+    Rectangle {
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        height: 1
+        color: Theme.divider
+        Accessible.ignored: true
+    }
+
+    RowLayout {
+        anchors.fill: parent
+        spacing: 0
+
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            Layout.leftMargin: Theme.space1
+            spacing: 4
+            Repeater {
+                model: [
+                    {
+                        page: 5,
+                        label: qsTr("Calls"),
+                        symbol: "calls"
+                    },
+                    {
+                        page: 8,
+                        label: qsTr("Messages"),
+                        symbol: "messages"
+                    },
+                    {
+                        page: 3,
+                        label: qsTr("Photos"),
+                        symbol: "photos"
+                    }
+                ]
+                delegate: T.AbstractButton {
+                    id: topTab
+                    required property var modelData
+                    Layout.preferredWidth: topTab.modelData.page === 8 ? 118 : 98
+                    Layout.fillHeight: true
+                    readonly property bool tabSelected: header.page === modelData.page || (modelData.page === 5 && header.page === 6)
+                    text: modelData.label
+                    activeFocusOnTab: true
+                    Accessible.name: text
+                    onClicked: header.pageRequested(modelData.page)
+                    scale: pressed ? 0.97 : 1
+                    Behavior on scale {
+                        NumberAnimation {
+                            duration: Theme.motionFast
+                            easing.type: Easing.OutCubic
+                        }
+                    }
+                    background: Item {
+                        Rectangle {
+                            anchors.fill: parent
+                            anchors.margins: 8
+                            radius: Theme.radius
+                            color: topTab.pressed ? Theme.selectedRow : topTab.hovered ? Theme.accentSoft : "transparent"
+                            border.width: topTab.visualFocus ? 2 : 0
+                            border.color: Theme.accent
+                            Behavior on color {
+                                ColorAnimation {
+                                    duration: Theme.motionFast
+                                }
+                            }
+                        }
+                        Rectangle {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            anchors.bottom: parent.bottom
+                            anchors.bottomMargin: 6
+                            width: topTab.tabSelected ? 18 : 0
+                            height: 3
+                            radius: 2
+                            color: Theme.accent
+                            Behavior on width {
+                                NumberAnimation {
+                                    duration: Theme.motionNormal
+                                    easing.type: Easing.OutCubic
+                                }
+                            }
+                        }
+                    }
+                    contentItem: Item {
+                        Row {
+                            anchors.centerIn: parent
+                            spacing: 9
+                            LineIcon {
+                                width: 20
+                                height: 20
+                                anchors.verticalCenter: parent.verticalCenter
+                                name: topTab.modelData.symbol
+                                color: Theme.text
+                            }
+                            Text {
+                                text: topTab.text
+                                color: topTab.tabSelected ? Theme.text : Theme.secondaryText
+                                font.family: Theme.fontFamily
+                                font.pointSize: 11
+                                font.weight: Font.Normal
+                            }
+                        }
+                    }
+                }
+            }
+            Item {
+                Layout.fillWidth: true
+            }
+            IconButton {
+                visible: Communication.calls.length > 0 || !!Communication.pendingCall.number
+                label: qsTr("Active calls")
+                iconName: "calls"
+                selected: true
+                onClicked: header.activeCallsRequested()
+            }
+            IconButton {
+                label: qsTr("Transfers")
+                iconName: "files"
+                selected: header.page === 2
+                onClicked: header.pageRequested(2)
+            }
+            IconButton {
+                Layout.rightMargin: Theme.space2
+                label: qsTr("Settings")
+                iconName: "settings"
+                selected: header.page === 7
+                onClicked: header.pageRequested(7)
+            }
+        }
+    }
+}
