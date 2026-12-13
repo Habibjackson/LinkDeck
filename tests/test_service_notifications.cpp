@@ -25,6 +25,23 @@ public slots:
 class ServiceNotificationsTest final : public QObject {
     Q_OBJECT
 private slots:
+    void statusDistinguishesNetworkIssuesAndClearsOnRecovery() {
+        DeviceRepository repository(QStringLiteral(":memory:"));
+        NetworkServer network(&repository);
+        Service service(&repository, &network);
+        QSignalSpy changed(&service, &Service::StatusChanged);
+        for (const QString &issue : QStringList{"identity", "listener", "keyring"}) {
+            service.setNetworkState(issue, "Blocked");
+            const auto status = service.Status();
+            QCOMPARE(status.value("networkIssue").toString(), issue);
+            QCOMPARE(status.value("state").toString(), "keyring_blocked");
+            QCOMPARE(status.value("port").toInt(), 0);
+        }
+        service.setNetworkState({}, "Ready");
+        QVERIFY(service.Status().value("networkIssue").toString().isEmpty());
+        QCOMPARE(service.Status().value("state").toString(), "ready_to_pair");
+        QCOMPARE(changed.count(), 4);
+    }
     void photoFileRequiresMatchingImportAndMediaContent() {
         QTemporaryDir directory;
         DeviceRepository repository(QStringLiteral(":memory:"));

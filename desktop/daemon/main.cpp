@@ -52,16 +52,19 @@ int main(int argc, char *argv[])
         const quint16 port = overrideOkay && overridePort <= 65535
             ? quint16(overridePort) : quint16(24801);
         const bool ready = identity.identity && network.start(*identity.identity, &error, port);
-        if (ready)
+        if (ready) {
             discovery.publish(network.port());
-        service.setNetworkState(ready, ready
-                ? QStringLiteral("Ready for secure local pairing")
-                : identity.identity ? QStringLiteral("Cannot open secure network listener")
-                : identity.error == linkdeck::SecretError::NotFound ? identity.detail
-                : QStringLiteral("Secure credential storage is unavailable or locked"));
-        if (ready)
+            service.setNetworkState({}, QStringLiteral("Ready for secure local pairing"));
             readinessRetry.stop();
-        else if (!readinessRetry.isActive())
+            return;
+        }
+        if (identity.identity)
+            service.setNetworkState(QStringLiteral("listener"), QStringLiteral("Cannot open secure network listener"));
+        else if (identity.error == linkdeck::SecretError::NotFound)
+            service.setNetworkState(QStringLiteral("identity"), identity.detail);
+        else
+            service.setNetworkState(QStringLiteral("keyring"), QStringLiteral("Secure credential storage is unavailable or locked"));
+        if (!readinessRetry.isActive())
             readinessRetry.start();
     };
     QObject::connect(&readinessRetry, &QTimer::timeout, &app, startNetwork);

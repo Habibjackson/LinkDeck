@@ -17,6 +17,9 @@ class ServiceClient final : public QObject {
     Q_PROPERTY(QString notificationActionKey READ notificationActionKey NOTIFY notificationsChanged)
     Q_PROPERTY(QString notificationActionStatus READ notificationActionStatus NOTIFY notificationsChanged)
     Q_PROPERTY(bool photoOpening READ photoOpening NOTIFY selectedMediaChanged)
+    Q_PROPERTY(int listeningPort READ listeningPort NOTIFY stateChanged)
+    Q_PROPERTY(QString networkIssue READ networkIssue NOTIFY stateChanged)
+    Q_PROPERTY(bool devicesCurrent READ devicesCurrent NOTIFY stateChanged)
     Q_PROPERTY(bool available READ available NOTIFY stateChanged)
     Q_PROPERTY(QString state READ state NOTIFY stateChanged)
     Q_PROPERTY(QVariantList deviceInfo READ deviceInfo NOTIFY stateChanged)
@@ -62,6 +65,9 @@ class ServiceClient final : public QObject {
 public:
     explicit ServiceClient(QObject *parent = nullptr);
     ~ServiceClient() override;
+    int listeningPort() const { return m_listeningPort; }
+    QString networkIssue() const { return m_networkIssue; }
+    bool devicesCurrent() const { return m_devicesCurrent; }
     bool available() const;
     QString syncStatus() const { return m_syncStatus; }
     QString notificationActionKey() const { return m_notificationActionKey; }
@@ -103,6 +109,7 @@ public:
     bool startupBusy() const;
     QString startupStatus() const;
 
+    Q_INVOKABLE void checkConnection();
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void syncPhone(const QString &deviceId);
     Q_INVOKABLE void invokeNotificationAction(const QString &deviceId, const QString &sourceKey, const QString &actionId, const QString &text = {});
@@ -145,6 +152,7 @@ public:
 
 signals:
     void dialerMatchesChanged();
+    void connectionChecked();
     void stateChanged();
     void pairingChanged();
     void sharedItemsChanged();
@@ -200,6 +208,11 @@ private:
     QDBusServiceWatcher m_watcher;
     QTimer m_timer;
     QTimer m_invitationTimer;
+    int m_listeningPort = -1;
+    QString m_networkIssue;
+    bool m_devicesCurrent = false;
+    bool m_checkRequested = false;
+    void finishConnectionCheck();
     bool m_available = false;
     bool m_statusLoading = false;
     bool m_devicesLoading = false;

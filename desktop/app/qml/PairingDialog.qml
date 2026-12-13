@@ -6,6 +6,7 @@ Rectangle {
     id: dialog
     objectName: "pairingDialog"
 
+    signal diagnosticsRequested()
     signal closed()
     property bool onboarding: false
     property Item backdropSource: null
@@ -151,6 +152,14 @@ Rectangle {
                     color: Theme.warning
                     font.family: Theme.fontFamily
                     font.pointSize: 11
+                }
+
+                NavButton {
+                    objectName: "pairingDiagnostics"
+                    visible: !Service.available || Service.listeningPort === 0 || Service.pairingError !== ""
+                    label: qsTr("Troubleshoot connection")
+                    symbol: "wifi"
+                    onClicked: dialog.diagnosticsRequested()
                 }
 
                 GridLayout {

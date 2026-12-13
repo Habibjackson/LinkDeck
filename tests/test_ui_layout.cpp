@@ -27,13 +27,15 @@ public:
     QString shareTarget, shareText;
     bool rejectShare = true;
     QString ringTarget, ringValue, syncTarget;
+    QString networkIssue;
     bool anotherPhone = false;
     bool online = true;
     bool hasPhone = true;
     int invitations = 0;
     QVariantMap state{{"controlsReady", true}, {"battery", 83}, {"sound", "normal"}, {"mediaEnabled", true}};
 public slots:
-    QVariantMap Status() { return {{"state", "ready"}, {"deviceCount", hasPhone ? 1 : 0}}; }
+    QVariantMap Status() { return {{"state", "ready"}, {"deviceCount", hasPhone ? 1 : 0},
+        {"port", networkIssue.isEmpty() ? 4321 : 0}, {"networkIssue", networkIssue}}; }
     QVariantList Devices() {
         if (!hasPhone) return {};
         QVariantList result{QVariantMap{{"id", "phone"}, {"name", "My Android phone"},
@@ -196,6 +198,51 @@ private slots:
         service.calls.clear();
         client->refresh();
         QTRY_VERIFY(item("homeRing")->isEnabled());
+    }
+    void connectionCheckTracksRecovery() {
+        page(0, 640, 520);
+        service.online = false;
+        service.anotherPhone = true;
+        client->refresh();
+        QTRY_VERIFY(item("homeDiagnostics") && item("homeDiagnostics")->isVisible());
+        QTest::qWait(100);
+        shot("offline-compact");
+        QVERIFY(QMetaObject::invokeMethod(item("homeDiagnostics"), "clicked"));
+        QTRY_VERIFY(item("checkAgain") && item("checkAgain")->isEnabled());
+        auto *retry = item("checkAgain");
+        auto *advice = item("connectionAdvice");
+        QVERIFY(advice && advice->isVisible());
+        QTRY_VERIFY(advice->property("text").toString().contains("same local network"));
+        QTest::qWait(100);
+        QVERIFY(QRectF(0, 0, 640, 520).contains(rect(retry)));
+        shot("diagnostics-compact");
+        const QMap<QString, QString> issues{{"keyring", "Unlock your desktop keyring"},
+            {"identity", "saved identity"}, {"listener", "network port"}};
+        for (auto it = issues.cbegin(); it != issues.cend(); ++it) {
+            service.networkIssue = it.key();
+            QVERIFY(QMetaObject::invokeMethod(retry, "clicked"));
+            QTRY_VERIFY(retry->isEnabled());
+            QCOMPARE(client->listeningPort(), 0);
+            QVERIFY(advice->property("text").toString().contains(it.value()));
+        }
+        service.networkIssue.clear();
+        service.online = true;
+        service.anotherPhone = false;
+        QVERIFY(QMetaObject::invokeMethod(retry, "clicked"));
+        QTRY_VERIFY(retry->isEnabled());
+        QCOMPARE(client->listeningPort(), 4321);
+        QVERIFY(advice->property("text").toString().contains("All paired phones"));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!item("connectionAdvice") || !item("connectionAdvice")->isVisible());
+        QTRY_VERIFY(!item("homeDiagnostics")->isVisible());
+        page(7, 640, 520);
+        theme->setProperty("dark", false);
+        QVERIFY(QMetaObject::invokeMethod(item("settingsDiagnostics"), "clicked"));
+        QTRY_VERIFY(item("checkAgain") && item("checkAgain")->isEnabled());
+        QTest::qWait(100);
+        shot("diagnostics-light");
+        QTest::keyClick(window, Qt::Key_Escape);
+        theme->setProperty("dark", true);
     }
     void allPagesFitResponsiveWindow_data() {
         QTest::addColumn<int>("width"); QTest::addColumn<int>("height"); QTest::addColumn<int>("pageId");
@@ -434,6 +481,17 @@ private slots:
         QVERIFY(!item("sidebarSlot")->isVisible());
         QTest::qWait(100);
         shot("pairing-platforms");
+        auto bus = QDBusConnection::sessionBus();
+        QVERIFY(bus.unregisterService("org.linkdeck.Service1"));
+        QTRY_VERIFY(item("pairingDiagnostics") && item("pairingDiagnostics")->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(item("pairingDiagnostics"), "clicked"));
+        QTRY_VERIFY(item("checkAgain") && item("checkAgain")->isEnabled());
+        QVERIFY(item("connectionAdvice")->property("text").toString().contains("linkdeckd.service"));
+        QCOMPARE(client->listeningPort(), -1);
+        QVERIFY(bus.registerService("org.linkdeck.Service1"));
+        QTRY_VERIFY(item("connectionAdvice")->property("text").toString().contains("ready"));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QCOMPARE(service.invitations, 0);
         QVERIFY(QMetaObject::invokeMethod(item("pairingDialog"), "selectPlatform",
             Q_ARG(QString, QStringLiteral("android"))));
         QTRY_COMPARE(service.invitations, 1);
@@ -447,6 +505,7 @@ private slots:
         client->refresh();
         QTRY_VERIFY(!item("pairingDialog"));
         QVERIFY(item("sidebarSlot")->isVisible());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 
     void cleanupTestCase() { engine.reset(); QDBusConnection::sessionBus().unregisterService("org.linkdeck.Service1"); }

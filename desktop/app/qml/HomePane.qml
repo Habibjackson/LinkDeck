@@ -9,6 +9,7 @@ C.ScrollView {
     objectName: "homePane"
     contentWidth: availableWidth
     clip: true
+    signal diagnosticsRequested()
     signal pageRequested(int target)
     signal shareRequested()
     signal fileRequested()
@@ -19,7 +20,8 @@ C.ScrollView {
     readonly property var phone: Service.deviceInfo[0] || ({})
     readonly property var status: phone.phoneState || ({})
     readonly property int onlineCount: Service.deviceInfo.filter(device => device.online).length
-    readonly property bool online: Service.available && onlineCount > 0
+    readonly property bool ready: Service.available && Service.devicesCurrent && Service.listeningPort !== 0
+    readonly property bool online: ready && onlineCount > 0
     readonly property bool single: Service.deviceCount === 1
     readonly property int tileCount: Math.max(3, Math.min(8, Math.floor(availableWidth / 137)))
     readonly property var transfers: {
@@ -154,6 +156,7 @@ C.ScrollView {
                     Label {
                         objectName: "homeStatus"
                         text: !Service.available ? qsTr("Desktop service unavailable")
+                            : !home.ready ? qsTr("Connection needs attention")
                             : !home.single ? qsTr("%1 of %2 connected").arg(home.onlineCount).arg(Service.deviceCount)
                             : !home.online ? qsTr("Offline · Files and text can still be queued")
                             : home.status.battery >= 0 ? qsTr("Connected · %1% battery").arg(home.status.battery)
@@ -178,8 +181,15 @@ C.ScrollView {
                         onClicked: home.shareRequested()
                     }
                     QuickAction {
+                        objectName: "homeDiagnostics"
+                        visible: !home.ready || home.onlineCount < Service.deviceCount
+                        label: qsTr("Troubleshoot")
+                        symbol: "wifi"
+                        onClicked: home.diagnosticsRequested()
+                    }
+                    QuickAction {
                         objectName: "homeRing"
-                        visible: home.single
+                        visible: home.single && home.online
                         label: home.status.ringing ? qsTr("Stop ringing") : qsTr("Ring phone")
                         symbol: "ring"
                         enabled: home.online && !!home.status.controlsReady && !home.status.pending

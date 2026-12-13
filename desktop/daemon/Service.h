@@ -17,7 +17,7 @@ class Service final : public QObject {
 public:
     explicit Service(DeviceRepository *repository, NetworkServer *network,
         QObject *parent = nullptr);
-    void setNetworkState(bool ready, const QString &detail);
+    void setNetworkState(const QString &issue, const QString &detail);
 
 public slots:
     QString Version() const;
@@ -83,6 +83,7 @@ private:
     DeviceRepository *m_repository;
     NetworkServer *m_network;
     QString m_state = QStringLiteral("initializing");
+    QString m_networkIssue;
     QString m_detail = QStringLiteral("Checking secure credential storage");
     QTimer m_retentionTimer;
     QTemporaryDir m_notificationIcons;

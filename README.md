@@ -100,6 +100,14 @@ Home shows recent photos, transfers and calls. Transfers awaiting approval
 appear first. Selecting a call opens its details without placing a call.
 Notifications stay in the phone sidebar.
 
+If a phone is offline, select **Troubleshoot** on Home. You can also open
+**Settings → Connection check** at any time or use **Troubleshoot connection**
+when pairing fails. The check shows whether the desktop service is responding,
+which port it is listening on, and when each offline phone last connected.
+After following the suggested steps, select **Check again** to refresh these
+details. This checks the local LinkDeck service and its view of paired phones.
+Calls and messages use a separate Bluetooth connection.
+
 On desktops with a system tray, closing the window keeps LinkDeck in the tray.
 Choose **Open LinkDeck** or launch the app again to restore the same window.
 The phone icon is blue when connected and gray with a slash when offline.

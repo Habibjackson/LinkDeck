@@ -105,10 +105,12 @@ ServiceClient::ServiceClient(QObject *parent)
             ++m_serviceEpoch;
             m_statusLoading = false;
             m_devicesLoading = false;
-            if (newOwner.isEmpty())
+            if (newOwner.isEmpty()) {
                 setOffline();
-            else
+                finishConnectionCheck();
+            } else {
                 refresh();
+            }
         });
     connect(&m_timer, &QTimer::timeout, this, &ServiceClient::refresh);
     QDBusConnection::sessionBus().connect(QString::fromLatin1(ServiceName),
@@ -329,6 +331,9 @@ void ServiceClient::setStartupEnabled(bool enabled)
 void ServiceClient::setOffline()
 {
     m_available = false;
+    m_devicesCurrent = false;
+    m_listeningPort = -1;
+    m_networkIssue.clear();
     m_state = QStringLiteral("offline");
     m_detail = QStringLiteral("Background service is not running");
     for (QVariant &value : m_deviceInfo) {
@@ -356,6 +361,20 @@ void ServiceClient::setOffline()
     emit selectedMediaChanged();
     emit phonePeopleChanged();
     emit outgoingFilesChanged();
+}
+
+void ServiceClient::checkConnection()
+{
+    m_checkRequested = true;
+    fetchStatus();
+    fetchDevices();
+}
+
+void ServiceClient::finishConnectionCheck()
+{
+    if (!m_checkRequested || m_statusLoading || m_devicesLoading) return;
+    m_checkRequested = false;
+    emit connectionChecked();
 }
 
 void ServiceClient::refresh()
@@ -1218,11 +1237,14 @@ void ServiceClient::fetchStatus()
         m_statusLoading = false;
         if (reply.isError()) {
             setOffline();
+            finishConnectionCheck();
             return;
         }
         const QVariantMap status = reply.value();
         const bool recovered = !m_available;
         m_available = true;
+        m_listeningPort = status.value(QStringLiteral("port"), -1).toInt();
+        m_networkIssue = status.value(QStringLiteral("networkIssue")).toString();
         m_state = status.value(QStringLiteral("state")).toString();
         m_detail = status.value(QStringLiteral("detail")).toString();
         if (recovered) {
@@ -1231,6 +1253,7 @@ void ServiceClient::fetchStatus()
             QTimer::singleShot(0, this, &ServiceClient::refresh);
         }
         emit stateChanged();
+        finishConnectionCheck();
     });
 }
 
@@ -1248,7 +1271,8 @@ void ServiceClient::fetchDevices()
         watcher->deleteLater();
         if (epoch != m_serviceEpoch) return;
         m_devicesLoading = false;
-        if (!reply.isError()) {
+        m_devicesCurrent = !reply.isError();
+        if (m_devicesCurrent) {
             const QVariantList devices = decodedMaps(reply.value());
             QSet<QString> retained;
             for (const QVariant &value : devices) retained.insert(value.toMap().value(QStringLiteral("id")).toString());
@@ -1297,8 +1321,9 @@ void ServiceClient::fetchDevices()
             }
             m_deviceCount = m_deviceInfo.size();
             m_devices.replace(m_deviceInfo);
-            emit stateChanged();
         }
+        emit stateChanged();
+        finishConnectionCheck();
     });
 }
 

@@ -15,6 +15,7 @@ Window {
     color: Theme.canvas
     flags: Qt.Window | Qt.FramelessWindowHint
 
+    ConnectionDialog { id: diagnostics }
     ShareDialog { id: shareDialog }
 
     property int page: 0
@@ -60,6 +61,7 @@ Window {
     function trayAction(action: string): void {
         if (needsPairing || pairingOpen || pendingRevokeId !== "")
             return;
+        diagnostics.close();
         phoneDrawer.close();
         contactsDrawer.close();
         if (action === "share") {
@@ -497,6 +499,7 @@ Window {
                                         Layout.fillWidth: true
                                         Layout.fillHeight: true
                                         sourceComponent: HomePane {
+                                            onDiagnosticsRequested: diagnostics.open()
                                             onShareRequested: shareDialog.open()
                                             onPageRequested: target => root.page = target
                                             onFileRequested: root.sendFile()
@@ -564,6 +567,7 @@ Window {
                                     }
 
                                     SettingsPane {
+                                        onDiagnosticsRequested: diagnostics.open()
                                         visible: root.page === 7
                                         Layout.fillWidth: true
                                         Layout.fillHeight: true
@@ -689,6 +693,7 @@ Window {
         z: 9
         sourceComponent: Component {
             PairingDialog {
+                onDiagnosticsRequested: diagnostics.open()
                 onboarding: root.needsPairing
                 backdropSource: scene
                 onClosed: root.pairingOpen = false

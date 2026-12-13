@@ -6,6 +6,7 @@ import QtQuick.Layouts
 // incoming-file folder.
 Flickable {
     id: settingsScroll
+    signal diagnosticsRequested()
     signal pairRequested
     signal unpairRequested(string deviceId)
     onVisibleChanged: {
@@ -38,11 +39,19 @@ Flickable {
                 font.family: Theme.fontFamily
                 font.pointSize: 11
             }
-            NavButton {
-                label: qsTr("Pair a phone")
-                symbol: "+"
-                current: true
-                onClicked: settingsScroll.pairRequested()
+            RowLayout {
+                NavButton {
+                    label: qsTr("Pair a phone")
+                    symbol: "+"
+                    current: true
+                    onClicked: settingsScroll.pairRequested()
+                }
+                NavButton {
+                    objectName: "settingsDiagnostics"
+                    label: qsTr("Connection check")
+                    symbol: "wifi"
+                    onClicked: settingsScroll.diagnosticsRequested()
+                }
             }
             ListView {
                 Layout.fillWidth: true

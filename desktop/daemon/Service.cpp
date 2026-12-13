@@ -85,9 +85,11 @@ Service::Service(DeviceRepository *repository, NetworkServer *network, QObject *
         &Service::TransfersChanged);
 }
 
-void Service::setNetworkState(bool ready, const QString &detail)
+void Service::setNetworkState(const QString &issue, const QString &detail)
 {
-    m_state = ready ? QStringLiteral("ready_to_pair") : QStringLiteral("keyring_blocked");
+    m_networkIssue = issue;
+    // Keep the original D-Bus state values for older clients.
+    m_state = issue.isEmpty() ? QStringLiteral("ready_to_pair") : QStringLiteral("keyring_blocked");
     m_detail = detail;
     emit StatusChanged();
 }
@@ -103,6 +105,7 @@ QVariantMap Service::Status() const
         {QStringLiteral("state"), m_state},
         {QStringLiteral("detail"), m_detail},
         {QStringLiteral("deviceCount"), m_repository->devices().size()},
+        {QStringLiteral("networkIssue"), m_networkIssue},
         {QStringLiteral("port"), m_network->isListening() ? m_network->port() : 0},
     };
 }

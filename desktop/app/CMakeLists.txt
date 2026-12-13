@@ -15,6 +15,7 @@ qt_add_qml_module(linkdeck
     QML_FILES
         qml/Main.qml
         qml/HomePane.qml
+        qml/ConnectionDialog.qml
         qml/ShareDialog.qml
         qml/PhoneSidebar.qml
         qml/AppHeader.qml
