@@ -6,6 +6,18 @@ import QtQuick.Layouts
 ColumnLayout {
     id: pane
     property bool fileSendOpen: false
+
+    function revealTransfer(fileId: string): void {
+        fileSendOpen = false;
+        Qt.callLater(function () {
+            const index = Service.transfers.findIndex(entry => entry.id === fileId);
+            if (index >= 0) {
+                history.currentIndex = index;
+                history.positionViewAtIndex(index, ListView.Beginning);
+            }
+        });
+    }
+
     spacing: Theme.space2
     RowLayout {
         Layout.fillWidth: true
@@ -126,6 +138,9 @@ ColumnLayout {
         Layout.fillWidth: true
     }
     ListView {
+        id: history
+        objectName: "transferHistory"
+        currentIndex: -1
         Layout.fillWidth: true
         Layout.fillHeight: true
         visible: Service.transfers.length > 0

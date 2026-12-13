@@ -93,10 +93,16 @@ the PC. The codes expire after two minutes. The desktop includes an **iPhone
 (iOS)** option for a compatible companion. This repository ships the Android
 app.
 
-Use Ctrl+1 through Ctrl+4 to open Calls, Photos, Contacts, and Files. The
-folder button opens transfers, and the gear opens Settings and paired devices.
-Home and the separate Notifications page have been removed; notifications stay
-in the phone sidebar.
+After pairing, LinkDeck opens **Home**. Use **Send file** or **Text and links**
+to queue something for your phone, even when it is offline. With a single
+connected phone that supports remote controls, **Ring phone** helps you find it.
+Home shows recent photos, transfers and calls. Transfers awaiting approval
+appear first. Selecting a call opens its details without placing a call.
+Notifications stay in the phone sidebar.
+
+Press **Ctrl+0** for Home. Ctrl+1 through Ctrl+5 open Calls, Photos, Contacts,
+Transfers and Messages respectively. The folder button opens Transfers and
+the gear opens Settings and paired devices.
 Photos has List and Grid controls; the layout choice is remembered. The grid
 shows labels on hover or keyboard focus and uses the full workspace width. Contact and
 recent-call rows reserve space for hover actions so labels do not move.
@@ -111,8 +117,8 @@ unsent message drafts; refreshing contacts preserves every page already loaded.
 The desktop uses charcoal surfaces, cyan accents, compact call rows, and a
 translucent phone/notification sidebar. Its frameless window supports dragging,
 edge resizing, minimize, maximize/restore, and close. When wallpaper sync is
-enabled on Android, the actual phone wallpaper becomes the blurred background. Calls, Messages, and Photos sit in the
-top navigation; Calls combines Recents and Contacts. File transfers remain in
+enabled on Android, the actual phone wallpaper becomes the blurred background. Home, Calls, Messages and Photos sit in the
+top navigation. Calls combines Recents and Contacts. File transfers remain in
 the folder button. The four phone shortcuts control Do Not Disturb, the sound
 profile, media access, and Ring my phone. The last loaded phone information
 remains visible offline, with the last connection time and live controls disabled.

@@ -73,7 +73,9 @@ if(DBUS_RUN_SESSION AND BUSCTL)
     get_target_property(linkdeck_qml_files linkdeck QT_QML_MODULE_QML_FILES)
     qt_add_resources(test_ui_layout ui_sources PREFIX "/qt/qml/LinkDeck"
         BASE "${PROJECT_SOURCE_DIR}/desktop/app"
-        FILES ${linkdeck_qml_files} ${PROJECT_SOURCE_DIR}/desktop/app/qml/assets/phone-wallpaper.svg)
+        FILES ${linkdeck_qml_files}
+              ${PROJECT_SOURCE_DIR}/desktop/app/qml/assets/home-landscape.svg
+              ${PROJECT_SOURCE_DIR}/desktop/app/qml/assets/phone-wallpaper.svg)
     qt_add_resources(test_ui_layout ui_imports PREFIX "/qt/qml/LinkDeck"
         BASE "${PROJECT_BINARY_DIR}/desktop/app/LinkDeck"
         FILES ${PROJECT_BINARY_DIR}/desktop/app/LinkDeck/qmldir

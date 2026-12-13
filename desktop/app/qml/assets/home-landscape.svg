@@ -1,0 +1,33 @@
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" width="600" height="200" viewBox="0 0 600 200">
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#45689b"/><stop offset=".42" stop-color="#91c7df"/><stop offset=".72" stop-color="#f7cfab"/><stop offset="1" stop-color="#ffeaba"/>
+    </linearGradient>
+    <linearGradient id="lake" x2="0" y2="1">
+      <stop stop-color="#b1dfed"/><stop offset="1" stop-color="#427f9f"/>
+    </linearGradient>
+    <linearGradient id="ridge" x2="0" y2="1">
+      <stop stop-color="#326789"/><stop offset="1" stop-color="#5d9aaa"/>
+    </linearGradient>
+    <path id="pine" d="M0 0l-3 11 1-1-3 9 2-1-4 10 6-2v6h2v-6l6 2-4-10 2 1-3-9 1 1z"/>
+  </defs>
+  <path fill="url(#sky)" d="M0 0H587Q600 0 600 13V188H0Z"/>
+  <circle fill="#ffedc7" opacity=".13" cx="421" cy="77" r="56"/>
+  <circle fill="#ffedc7" opacity=".2" cx="421" cy="77" r="40"/>
+  <circle fill="#fff1c6" cx="421" cy="77" r="29"/>
+  <path fill="#fff6da" opacity=".45" d="M266 81q30-6 57-3 34 1 51 5H263zm154 19q10-4 55-3l32 4zm50-54q24-5 36-2l18 2z"/>
+  <path fill="#819abb" d="M0 131L201 61l30 20 19-5 40 22 29-10 27 15 14-3 27 16 57-17 23 5 55-38 78 52v38H0z"/>
+  <path fill="url(#ridge)" d="M0 106l231-46 9 12 22 6 20 15 23 7 30 16 32 7 46 20 57-11 130-3v38H0z"/>
+  <path fill="#477c97" d="M321 151l87-26 32-3 35-12 29-22 11-2 17-11 14 4 54-23v100z"/>
+  <path fill="#285b79" d="M365 152l78-12 57-16 27-16 17-2 42-28 14-2v83z"/>
+  <path fill="url(#lake)" d="M0 148h600v40q0 12-12 12H0z"/>
+  <path fill="none" stroke="#ffe8b6" stroke-linecap="round" opacity=".78" d="M395 151h44m-30 3h24m-37 4h27m-9 4h31m-55 3h20m-6 6h31m-19 5h28m-47 5h23"/>
+  <path fill="#194462" d="M0 88l205 1 80 33 34 16 60 12-50 7-34 19-59 24H0z"/>
+  <g fill="#113850">
+    <path d="M600 113l-31 14-32 14-32 6-44 19 59 8 80 8z"/>
+    <use xlink:href="#pine" x="550" y="108"/><use xlink:href="#pine" x="563" y="103"/><use xlink:href="#pine" x="582" y="92"/>
+    <use xlink:href="#pine" transform="translate(529 125) scale(.65)"/><use xlink:href="#pine" transform="translate(514 132) scale(.5)"/>
+  </g>
+  <path fill="#102d42" d="M600 148l-24 14-66 20-93 18h170q13 0 13-13z"/>
+  <path d="M353 53q6-2 11 3 3-6 10-6m-39 13q5-1 8 2 3-5 8-5" fill="none" stroke="#365a7c" stroke-width="1.7" stroke-linecap="round"/>
+</svg>

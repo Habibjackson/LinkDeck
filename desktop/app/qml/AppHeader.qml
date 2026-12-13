@@ -3,7 +3,7 @@ import QtQuick
 import QtQuick.Layouts
 import QtQuick.Templates as T
 
-// Top navigation: Calls, Messages and Photos tabs plus the active-call,
+// Top navigation: Home, Calls, Messages and Photos plus the active-call,
 // transfers and settings buttons.
 Item {
     id: header
@@ -38,6 +38,11 @@ Item {
             Repeater {
                 model: [
                     {
+                        page: 0,
+                        label: qsTr("Home"),
+                        symbol: "home"
+                    },
+                    {
                         page: 5,
                         label: qsTr("Calls"),
                         symbol: "calls"
@@ -56,12 +61,14 @@ Item {
                 delegate: T.AbstractButton {
                     id: topTab
                     required property var modelData
-                    Layout.preferredWidth: topTab.modelData.page === 8 ? 118 : 98
+                    objectName: "topTab" + modelData.page
+                    Layout.preferredWidth: (modelData.page === 8 ? 120 : 98) - (header.width < 600 ? 7 : 0)
                     Layout.fillHeight: true
                     readonly property bool tabSelected: header.page === modelData.page || (modelData.page === 5 && header.page === 6)
                     text: modelData.label
                     activeFocusOnTab: true
                     Accessible.name: text
+                    Accessible.selected: tabSelected
                     onClicked: header.pageRequested(modelData.page)
                     scale: pressed ? 0.97 : 1
                     Behavior on scale {

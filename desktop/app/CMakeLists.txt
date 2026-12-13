@@ -14,6 +14,7 @@ qt_add_qml_module(linkdeck
     SOURCES PairingQr.h CommunicationController.h SnapshotListModel.h
     QML_FILES
         qml/Main.qml
+        qml/HomePane.qml
         qml/ShareDialog.qml
         qml/PhoneSidebar.qml
         qml/AppHeader.qml
@@ -45,6 +46,7 @@ qt_add_qml_module(linkdeck
         qml/PhoneActions.qml
         qml/ContactDialer.qml
     RESOURCES
+        qml/assets/home-landscape.svg
         qml/assets/phone-wallpaper.svg
 )
 

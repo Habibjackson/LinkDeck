@@ -22,7 +22,7 @@ class LayoutPhoneService : public QObject {
     Q_OBJECT
     Q_CLASSINFO("D-Bus Interface", "org.linkdeck.Service1")
 public:
-    QVariantList contacts, media, notifications;
+    QVariantList contacts, media, notifications, calls, transfers;
     QString shareTarget, shareText;
     bool rejectShare = true;
     bool online = true;
@@ -38,7 +38,7 @@ public slots:
     }
     QVariantList PhoneContactsPage(int offset, int limit, const QString &) { return contacts.mid(offset, limit); }
     QVariantList DialerContacts(const QString &number) { return number.isEmpty() ? QVariantList{} : QVariantList{QVariantMap{{"id", "0"}, {"deviceId", "phone"}, {"name", "Maya Chen"}, {"matchedNumber", "+15550100100"}, {"numbers", QStringList{"+15550100100"}}}}; }
-    QVariantList RecentPhoneCalls() { return {}; }
+    QVariantList RecentPhoneCalls() { return calls; }
     QVariantList SelectedMediaPage(int offset, int limit) { return media.mid(offset, limit); }
     QVariantList Notifications() { return notifications; }
     QVariantList SharedItems() {
@@ -59,7 +59,7 @@ public slots:
     }
     QVariantList OutgoingFiles() { return {}; }
     QVariantList Photos() { return {}; }
-    QVariantList Transfers() { return {}; }
+    QVariantList Transfers() { return transfers; }
     QString TransferInbox() { return {}; }
     QVariantMap PendingPairing() { return {}; }
     int NotificationRetentionDays() { return 7; }
@@ -124,10 +124,66 @@ private slots:
         QTRY_COMPARE(client->notifications().size(), 30);
         QTest::qWait(200);
     }
+    void homeShowsPrioritiesAndOpensDetails() {
+        QCOMPARE(window->property("page").toInt(), 0);
+        page(0);
+        QVERIFY(item("homePane"));
+        shot("home-empty-history");
+        service.transfers = {
+            QVariantMap{{"id","a"}, {"fileName","Report.pdf"}, {"size",2000000}, {"state","completed"}},
+            QVariantMap{{"id","b"}, {"fileName","Recordings.zip"}, {"size",8000000},
+                        {"confirmedBytes",3600000}, {"state","receiving"}},
+            QVariantMap{{"id","c"}, {"fileName","Receipt.jpg"}, {"size",512000}, {"state","awaiting_approval"}}
+        };
+        service.calls = {
+            QVariantMap{{"id","call1"}, {"deviceId","phone"}, {"name","Maya Chen"},
+                        {"number","+15550100100"}, {"atMs",1763020800000LL}, {"type","incoming"}},
+            QVariantMap{{"id","call2"}, {"deviceId","phone"}, {"name","Sam Patel"},
+                        {"number","+15550100101"}, {"atMs",1763010600000LL}, {"type","missed"}}
+        };
+        client->refresh();
+        QTRY_VERIFY(item("homeTransfer0") && item("homeCall1"));
+        QTRY_VERIFY(item("homePhoto0"));
+        QCOMPARE(item("homeTransfer0")->property("entry").toMap().value("id").toString(), "c");
+        QTest::qWait(150);
+        shot("home-activity");
+        page(0, 640, 520);
+        QVERIFY(item("homeReview") && item("homeReview")->isVisible());
+        shot("home-review-compact");
+        page(0);
+        QVERIFY(QMetaObject::invokeMethod(item("homeCall1"), "clicked"));
+        QCOMPARE(window->property("page").toInt(), 5);
+        QTRY_COMPARE(window->property("selectedItemKey").toString(), "phone/call2");
+        QTest::keyClick(window, Qt::Key_0, Qt::ControlModifier);
+        QTRY_VERIFY(item("homeTransfer0"));
+        QVERIFY(QMetaObject::invokeMethod(item("homeTransfer0"), "clicked"));
+        QCOMPARE(window->property("page").toInt(), 2);
+        QTRY_COMPARE(item("transferHistory")->property("currentIndex").toInt(), 2);
+        QVERIFY(item("topTab0"));
+        QTest::mouseClick(window, Qt::LeftButton, {}, rect(item("topTab0")).center().toPoint());
+        QTRY_VERIFY(item("homeShare"));
+        QVERIFY(QMetaObject::invokeMethod(item("homeShare"), "clicked"));
+        QTRY_VERIFY(item("shareDraft") && item("shareDraft")->isVisible());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!item("shareDraft") || !item("shareDraft")->isVisible());
+        service.online = false;
+        client->refresh();
+        QTRY_VERIFY(!item("homeRing")->isEnabled());
+        QVERIFY(item("homeSend")->isEnabled());
+        theme->setProperty("dark", false);
+        QTest::qWait(100);
+        shot("home-offline-light");
+        theme->setProperty("dark", true);
+        service.online = true;
+        service.transfers.clear();
+        service.calls.clear();
+        client->refresh();
+        QTRY_VERIFY(item("homeRing")->isEnabled());
+    }
     void allPagesFitResponsiveWindow_data() {
         QTest::addColumn<int>("width"); QTest::addColumn<int>("height"); QTest::addColumn<int>("pageId");
         for (auto size : {QSize(640,520), QSize(800,620), QSize(960,640), QSize(1119,700), QSize(1120,620), QSize(1280,800), QSize(1600,900)})
-            for (int page : {2,3,5,6,7,8})
+            for (int page : {0,2,3,5,6,7,8})
                 QTest::newRow(qPrintable(QString("%1x%2-page%3").arg(size.width()).arg(size.height()).arg(page))) << size.width() << size.height() << page;
     }
     void allPagesFitResponsiveWindow() {
@@ -146,6 +202,12 @@ private slots:
         }
         auto *surface = item(pageId == 3 ? "listPane" : "detailSurface");
         QVERIFY(surface && surface->isVisible()); QVERIFY(bounds.contains(rect(surface)));
+        if (pageId == 0) {
+            for (const auto &name : {"topTab0", "topTab3", "homeSend", "homeShare", "homeRing"}) {
+                auto *button = item(name);
+                QVERIFY2(button && button->isVisible() && bounds.contains(rect(button)), name);
+            }
+        }
         if (pageId == 5 || pageId == 6) {
             auto *dialer = item("contactDialer"); auto *actions = item("dialerCallActions");
             QVERIFY(dialer && actions && actions->isVisible());

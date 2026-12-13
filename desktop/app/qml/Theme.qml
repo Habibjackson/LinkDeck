@@ -73,6 +73,8 @@ QtObject {
     readonly property int sidebarInset: 24
 
     readonly property var iconPaths: ({
+        "home": "M3 10l9-7 9 7v10H15v-7H9v7H3z",
+        "forward": "M9 5l7 7-7 7",
         "minimize": "M5 17h14",
         "maximize": "M5 5h14v14H5z",
         "restore": "M8 8h12v12H8z M5 16H3V3h13v2",

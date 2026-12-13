@@ -17,7 +17,7 @@ Window {
 
     ShareDialog { id: shareDialog }
 
-    property int page: 6
+    property int page: 0
     property var notificationDrafts: ({})
     property int selectedIndex: -1
     property bool trayAvailable: false
@@ -89,6 +89,7 @@ Window {
     })
     readonly property var contextItems: page === 2 ? Service.transfers : page === 3 ? Service.selectedMedia : page === 5 ? root.callThreads : page === 6 || page === 8 ? Service.phoneContacts : []
     readonly property var sections: ({
+            0: { label: qsTr("Home"), detail: "" },
             2: {
                 label: qsTr("Transfers"),
                 detail: qsTr("Files sent and received")
@@ -208,6 +209,11 @@ Window {
         onTriggered: root.initialLoading = false
     }
 
+    Shortcut {
+        sequence: "Ctrl+0"
+        enabled: !root.needsPairing && !root.pairingOpen && !shareDialog.opened
+        onActivated: root.page = 0
+    }
     Shortcut {
         sequence: "Ctrl+1"
         enabled: !root.needsPairing && !root.pairingOpen
@@ -453,7 +459,40 @@ Window {
                                     anchors.margins: root.panelInset
                                     spacing: Theme.space2
 
+                                    Loader {
+                                        active: root.page === 0 && !root.needsPairing
+                                        visible: active
+                                        Layout.fillWidth: true
+                                        Layout.fillHeight: true
+                                        sourceComponent: HomePane {
+                                            onShareRequested: shareDialog.open()
+                                            onPageRequested: target => root.page = target
+                                            onFileRequested: {
+                                                if (Service.deviceCount === 1) {
+                                                    Service.chooseFile(String(Service.deviceInfo[0].id));
+                                                } else {
+                                                    transfersPane.fileSendOpen = true;
+                                                    root.page = 2;
+                                                }
+                                            }
+                                            onTransferRequested: function (fileId) {
+                                                root.page = 2;
+                                                transfersPane.revealTransfer(fileId);
+                                            }
+                                            onPhotoRequested: function (entry) {
+                                                root.page = 3;
+                                                root.selectItem(root.contextItems.findIndex(item => root.itemKey(item) === root.itemKey(entry)));
+                                                Service.openPhonePhoto(String(entry.deviceId), String(entry.id));
+                                            }
+                                            onCallRequested: function (entry) {
+                                                root.page = 5;
+                                                root.selectItem(root.contextItems.findIndex(item => root.itemKey(item) === root.itemKey(entry)));
+                                            }
+                                        }
+                                    }
+
                                     TransfersPane {
+                                        id: transfersPane
                                         visible: root.page === 2
                                         Layout.fillWidth: true
                                         Layout.fillHeight: true
