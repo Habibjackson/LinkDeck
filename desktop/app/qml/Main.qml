@@ -35,7 +35,10 @@ Window {
     }
     FileSendDialog {
         id: fileDialog
-        onQueued: root.page = 2
+        onQueued: {
+            root.page = 2;
+            transfersPane.resetView();
+        }
     }
     DropArea {
         id: fileDrop
@@ -590,6 +593,12 @@ Window {
 
                                     TransfersPane {
                                         id: transfersPane
+                                        onRetryRequested: (fileId, deviceId, fileName) => {
+                                            Service.reviewRetry(fileId);
+                                            fileDialog.retryDevice = deviceId;
+                                            fileDialog.retryName = fileName;
+                                            fileDialog.open();
+                                        }
                                         onFileRequested: fileDialog.open()
                                         visible: root.page === 2
                                         Layout.fillWidth: true

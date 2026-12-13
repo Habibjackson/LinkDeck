@@ -232,6 +232,23 @@ Changing the save folder pauses automatic recovery. If Android stopped while
 publishing a file, check the destination and choose **Already saved** or
 **Retry save**. An interrupted confirmation retries without saving a new copy.
 
+### Desktop transfer center
+
+Open **Transfers** to review approvals, monitor active transfers and search
+recent history by file name, phone or status. **Active** includes files waiting
+on the phone. **History** shows finished, declined, failed and interrupted
+items from the 50 most recent records. Progress uses bytes received or sent
+by this PC. Speed and time remaining appear after two samples and disappear
+when progress stalls. Android confirms the final save separately.
+
+Choose **Cancel** to remove a queued or active send. **Retry** opens the
+file review with the original phone selected. LinkDeck remembers up to 50
+recent source selections in memory. After restarting, choose the file again.
+Review the destination and confirm before sending. **Stop** interrupts an
+incoming file and retains its partial download for a retry from Android.
+Photo imports use their own controls. **Clear history** affects all finished
+records, including ones hidden by the search. It keeps active transfers and saved files.
+
 ### Resuming a send from Android
 
 Use **Retry transfer** while the original transfer is open. After an app

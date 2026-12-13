@@ -46,6 +46,7 @@ public:
     void disconnectDevice(const QString &deviceId);
     QVariantList transfers() const;
     bool approveTransfer(const QString &transferId, const QString &destinationDirectory);
+    bool stopIncomingFile(const QString &transferId);
     void rejectTransfer(const QString &transferId);
     std::optional<FileOffer> transferOffer(const QString &transferId) const;
     qint64 outgoingBytesSent(const OutgoingFile &file) const;

@@ -45,6 +45,7 @@ public slots:
     QString TransferInbox() const;
     bool SetTransferInbox(const QString &path);
     bool ApproveTransfer(const QString &transferId);
+    bool StopIncomingFile(const QString &transferId);
     void RejectTransfer(const QString &transferId);
     bool ClearTransferHistory();
     QVariantList Photos() const;

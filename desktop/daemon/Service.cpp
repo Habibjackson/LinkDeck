@@ -329,6 +329,7 @@ QVariantList Service::Transfers() const
             {QStringLiteral("destination"), transfer.destination},
             {QStringLiteral("errorCode"), transfer.errorCode},
             {QStringLiteral("direction"), transfer.direction},
+            {QStringLiteral("startedAt"), transfer.startedAt},
         };
         if (live.contains(transfer.id)) {
             const QVariantMap current = live.take(transfer.id);
@@ -393,6 +394,11 @@ bool Service::ApproveTransfer(const QString &transferId)
         QStringLiteral("LinkDeck/%1/%2").arg(date.toString(QStringLiteral("yyyy")),
             date.toString(QStringLiteral("MM"))));
     return m_network->approveTransfer(transferId, destination);
+}
+
+bool Service::StopIncomingFile(const QString &transferId)
+{
+    return m_network->stopIncomingFile(transferId);
 }
 
 void Service::RejectTransfer(const QString &transferId)

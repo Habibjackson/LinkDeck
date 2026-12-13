@@ -475,6 +475,21 @@ bool NetworkServer::approveTransfer(const QString &transferId,
     return true;
 }
 
+bool NetworkServer::stopIncomingFile(const QString &transferId)
+{
+    if (transferId.isEmpty()) return false;
+    for (auto it = m_sessions.cbegin(); it != m_sessions.cend(); ++it) {
+        if (it->transferReceiving && it->transferOffer.id == transferId
+            && it->transferOffer.purpose != QLatin1String("photo")
+            && it->transferOffer.purpose != QLatin1String("preview")) {
+            // Use the disconnect path to retain the verified resume offset.
+            it.key()->abort();
+            return true;
+        }
+    }
+    return false;
+}
+
 void NetworkServer::rejectTransfer(const QString &transferId)
 {
     QSslSocket *socket = m_pendingTransfers.take(transferId);

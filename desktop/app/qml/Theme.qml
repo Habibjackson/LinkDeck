@@ -179,7 +179,8 @@ QtObject {
         const bytes = Number(value)
         if (bytes < 1024) return qsTr("%1 B").arg(bytes)
         if (bytes < 1048576) return qsTr("%1 KB").arg((bytes / 1024).toFixed(1))
-        return qsTr("%1 MB").arg((bytes / 1048576).toFixed(1))
+        if (bytes < 1073741824) return qsTr("%1 MB").arg((bytes / 1048576).toFixed(1))
+        return qsTr("%1 GB").arg((bytes / 1073741824).toFixed(1))
     }
     function callLabel(type) {
         const labels = { incoming: qsTr("Incoming call"), outgoing: qsTr("Outgoing call"),

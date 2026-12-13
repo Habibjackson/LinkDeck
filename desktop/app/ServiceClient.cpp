@@ -128,7 +128,17 @@ ServiceClient::ServiceClient(QObject *parent)
         m_pairingError = QStringLiteral("Invitation expired. Create a new one.");
         emit pairingChanged();
     });
-    // Refresh only the outgoing queue between full snapshots while files are pending.
+    m_progressClock.start();
+    auto *incoming = new QTimer(this);
+    incoming->setInterval(1000);
+    connect(incoming, &QTimer::timeout, this, &ServiceClient::fetchTransfers);
+    connect(this, &ServiceClient::transfersChanged, incoming, [this, incoming]() {
+        const bool receiving = std::any_of(m_transfers.cbegin(), m_transfers.cend(), [](const QVariant &item) {
+            return item.toMap().value("state") == "receiving";
+        });
+        if (!m_available || !receiving) incoming->stop();
+        else if (!incoming->isActive()) incoming->start();
+    });
     auto *progress = new QTimer(this);
     progress->setInterval(1000);
     connect(progress, &QTimer::timeout, this, &ServiceClient::fetchOutgoingFiles);
@@ -361,6 +371,8 @@ void ServiceClient::setOffline()
     m_invitation.clear();
     m_invitationTimer.stop();
     m_pendingPairing.clear();
+    m_uploads.clear();
+    m_downloads.clear();
     m_phoneControlStatus.clear();
     emit stateChanged();
     emit pairingChanged();
@@ -407,19 +419,53 @@ void ServiceClient::refresh()
     fetchOutgoingFiles();
 }
 
+void ServiceClient::measureTransfers(QVariantList &items, bool outgoing)
+{
+    const auto now = m_progressClock.elapsed();
+    auto &previous = outgoing ? m_uploads : m_downloads;
+    QHash<QString, Sample> active;
+    for (auto &value : items) {
+        auto item = value.toMap();
+        if (!outgoing && item.value("state") != "receiving") continue;
+        const qint64 bytes = outgoing ? item.value("sentBytes", -1).toLongLong()
+                                      : item.value("confirmedBytes").toLongLong();
+        if (bytes < 0) continue;
+        const QString id = item.value("id").toString();
+        auto sample = previous.value(id, Sample{bytes, now, 0});
+        const auto elapsed = now - sample.time;
+        // Full refreshes can arrive between ticks. Ignore very short intervals
+        // and reset estimates after a restart, stall or computer sleep.
+        if (bytes < sample.bytes || elapsed > 5000) {
+            sample = {bytes, now, 0};
+        } else if (elapsed >= 700) {
+            sample = {bytes, now, (bytes - sample.bytes) * 1000 / elapsed};
+        }
+        active.insert(id, sample);
+        if (sample.rate > 0 && bytes < item.value("size").toLongLong()) {
+            item.insert("bytesPerSecond", sample.rate);
+            value = item;
+        }
+    }
+    previous.swap(active);
+}
+
 void ServiceClient::fetchOutgoingFiles()
 {
     if (!m_available)
         return;
     QDBusInterface service(QString::fromLatin1(ServiceName), QString::fromLatin1(ObjectPath),
         QString::fromLatin1(ServiceName), QDBusConnection::sessionBus());
+    const quint64 epoch = m_serviceEpoch;
     auto *watcher = new QDBusPendingCallWatcher(
         service.asyncCall(QStringLiteral("OutgoingFiles")), this);
-    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher]() {
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher, epoch]() {
         QDBusPendingReply<QVariantList> reply = *watcher;
         watcher->deleteLater();
-        const QVariantList items = decodedMaps(reply.value());
-        if (!reply.isError() && m_outgoingFiles != items) {
+        if (reply.isError() || !m_available || epoch != m_serviceEpoch) return;
+        QVariantList items = decodedMaps(reply.value());
+        measureTransfers(items, true);
+        if (m_outgoingFiles != items) {
+            if (items.size() < m_outgoingFiles.size()) fetchTransfers();
             m_outgoingFiles = items;
             if (items.isEmpty()) m_fileStatus.clear();
             emit outgoingFilesChanged();
@@ -569,6 +615,7 @@ void ServiceClient::prepareNextFile()
             queued->deleteLater();
             if (reply.isError() || reply.value().isEmpty())
                 return finishFileBatch(tr("Couldn’t queue the first file. Check the phone queue and try again."));
+            m_retrySources.insert(reply.value(), new QVariantMap(m_selectedFiles.first().toMap()));
             m_selectedFiles.removeFirst();
             prepareNextFile();
         });
@@ -599,6 +646,17 @@ void ServiceClient::prepareNextFile()
     watcher->setFuture(m_hash);
 }
 
+void ServiceClient::reviewRetry(const QString &id)
+{
+    if (preparingFiles() || !m_selectedFiles.isEmpty()) return;
+    const auto *file = m_retrySources.object(id);
+    if (file) {
+        // Keep the original size and mtime for the normal queue-time checks.
+        m_selectedFiles.append(*file);
+        emit fileSelectionChanged();
+    }
+}
+
 void ServiceClient::cancelOutgoingFile(const QString &deviceId, const QString &fileId)
 {
     if (!m_available || deviceId.isEmpty() || fileId.isEmpty())
@@ -608,8 +666,12 @@ void ServiceClient::cancelOutgoingFile(const QString &deviceId, const QString &f
     auto *watcher = new QDBusPendingCallWatcher(service.asyncCall(
         QStringLiteral("CancelOutgoingFile"), deviceId, fileId), this);
     connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher]() {
+        QDBusPendingReply<bool> reply = *watcher;
         watcher->deleteLater();
+        m_fileStatus = reply.value() ? QString() : tr("Couldn’t cancel the file. Check its latest status.");
+        emit outgoingFilesChanged();
         fetchOutgoingFiles();
+        fetchTransfers();
     });
 }
 
@@ -1017,14 +1079,17 @@ void ServiceClient::fetchTransfers()
         return;
     QDBusInterface service(QString::fromLatin1(ServiceName), QString::fromLatin1(ObjectPath),
         QString::fromLatin1(ServiceName), QDBusConnection::sessionBus());
+    const quint64 epoch = m_serviceEpoch;
     auto *transfersWatcher = new QDBusPendingCallWatcher(
         service.asyncCall(QStringLiteral("Transfers")), this);
     connect(transfersWatcher, &QDBusPendingCallWatcher::finished, this,
-        [this, transfersWatcher]() {
+        [this, transfersWatcher, epoch]() {
             QDBusPendingReply<QVariantList> reply = *transfersWatcher;
             transfersWatcher->deleteLater();
-            const QVariantList items = decodedMaps(reply.value());
-            if (!reply.isError() && m_transfers != items) {
+            if (reply.isError() || !m_available || epoch != m_serviceEpoch) return;
+            QVariantList items = decodedMaps(reply.value());
+            measureTransfers(items, false);
+            if (m_transfers != items) {
                 m_transfers = items;
                 emit transfersChanged();
             }
@@ -1090,6 +1155,15 @@ void ServiceClient::approveTransfer(const QString &id)
     });
 }
 
+void ServiceClient::stopIncomingFile(const QString &id)
+{
+    if (!m_available || id.isEmpty()) return;
+    QDBusInterface service(QString::fromLatin1(ServiceName), QString::fromLatin1(ObjectPath),
+        QString::fromLatin1(ServiceName), QDBusConnection::sessionBus());
+    service.asyncCall(QStringLiteral("StopIncomingFile"), id);
+    fetchTransfers();
+}
+
 void ServiceClient::rejectTransfer(const QString &id)
 {
     if (!m_available || id.isEmpty())
@@ -1109,6 +1183,13 @@ void ServiceClient::clearTransferHistory()
     auto *watcher = new QDBusPendingCallWatcher(
         service.asyncCall(QStringLiteral("ClearTransferHistory")), this);
     connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher]() {
+        QDBusPendingReply<bool> reply = *watcher;
+        if (reply.value()) {
+            for (const auto &value : m_transfers) {
+                const auto item = value.toMap();
+                if (item.value("state") != "queued") m_retrySources.remove(item.value("id").toString());
+            }
+        }
         watcher->deleteLater();
         fetchTransfers();
     });

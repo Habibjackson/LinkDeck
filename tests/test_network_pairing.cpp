@@ -431,7 +431,8 @@ void NetworkPairingTest::pairsOnlyAfterDesktopApprovalAndRevokes()
     client.write(fileBytes.first(prefixSize));
     QTRY_COMPARE_WITH_TIMEOUT(server.transfers().front().toMap()
         .value(QStringLiteral("confirmedBytes")).toLongLong(), prefixSize, 3000);
-    client.abort();
+    QVERIFY(!server.stopIncomingFile("another-file"));
+    QVERIFY(server.stopIncomingFile(transferId));
     QTRY_COMPARE_WITH_TIMEOUT(server.transfers().size(), 0, 3000);
     QCOMPARE(repository.transfers().first().state, QStringLiteral("interrupted"));
 

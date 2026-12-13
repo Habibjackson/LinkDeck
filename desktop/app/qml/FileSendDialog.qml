@@ -13,6 +13,8 @@ C.Popup {
     modal: true
     focus: true
     closePolicy: Service.preparingFiles ? C.Popup.NoAutoClose : C.Popup.CloseOnEscape
+    property string retryDevice: ""
+    property string retryName: ""
     property string targetId: ""
     readonly property var target: Service.deviceInfo.find(phone => phone.id === targetId)
     readonly property int count: Service.selectedFiles.length
@@ -20,14 +22,18 @@ C.Popup {
     readonly property double total: Service.selectedFiles.reduce((sum, file) => sum + Number(file.size), 0)
     signal queued()
     onOpened: {
-        targetId = Service.deviceCount === 1 ? String(Service.deviceInfo[0].id) : "";
+        targetId = retryDevice || (Service.deviceCount === 1 ? String(Service.deviceInfo[0].id) : "");
         Service.refresh();
         if (!target)
             picker.forceActiveFocus();
         else
             add.forceActiveFocus();
     }
-    onClosed: Service.resetFiles()
+    onClosed: {
+        retryDevice = "";
+        retryName = "";
+        Service.resetFiles();
+    }
     Connections {
         target: Service
         function onFilesQueued(): void {
@@ -54,7 +60,7 @@ C.Popup {
                 Layout.fillWidth: true
                 font.pixelSize: Theme.titleSize
                 font.weight: Font.DemiBold
-                text: qsTr("Send files")
+                text: dialog.retryName ? qsTr("Retry transfer") : qsTr("Send files")
             }
             NavButton {
                 id: add
@@ -140,7 +146,11 @@ C.Popup {
                 }
                 Label {
                     Layout.alignment: Qt.AlignHCenter
-                    text: qsTr("Review your selection before sending.")
+                    Layout.maximumWidth: Math.max(0, dialog.width - 96)
+                    horizontalAlignment: Text.AlignHCenter
+                    elide: Text.ElideMiddle
+                    text: dialog.retryName ? qsTr("Choose %1 again to retry.").arg(dialog.retryName)
+                                           : qsTr("Review your selection before sending.")
                     color: Theme.secondaryText
                 }
             }

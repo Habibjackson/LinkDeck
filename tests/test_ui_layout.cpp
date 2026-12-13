@@ -134,6 +134,18 @@ public slots:
         shareText.clear();
         return true;
     }
+    bool CancelOutgoingFile(const QString &deviceId, const QString &fileId) {
+        for (int i = 0; i < queuedFiles.size(); ++i) {
+            auto file = queuedFiles[i].toMap();
+            if (file.value("deviceId") != deviceId || file.value("id") != fileId) continue;
+            queuedFiles.removeAt(i);
+            file.insert("state", "declined");
+            file.insert("direction", "outgoing");
+            transfers.prepend(file);
+            return true;
+        }
+        return false;
+    }
     QVariantList OutgoingFiles() { return queuedFiles; }
     QString QueueFile(const QString &phone, const QString &path, qint64 size, const QString &hash, qint64 modified) {
         const QString id = QString::number(queuedFiles.size() + 1);
@@ -242,7 +254,7 @@ private slots:
         QTRY_VERIFY(item("homeTransfer0"));
         QVERIFY(QMetaObject::invokeMethod(item("homeTransfer0"), "clicked"));
         QCOMPARE(window->property("page").toInt(), 2);
-        QTRY_COMPARE(item("transferHistory")->property("currentIndex").toInt(), 2);
+        QTRY_COMPARE(item("transferHistory")->property("currentIndex").toInt(), 0);
         QVERIFY(item("topTab0"));
         QTest::mouseClick(window, Qt::LeftButton, {}, rect(item("topTab0")).center().toPoint());
         QTRY_VERIFY(item("homeShare"));
@@ -653,6 +665,51 @@ private slots:
         page(0);
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
+    void unifiedTransferCenter() {
+        const auto original = service.transfers;
+        QVariantMap send{{"id", "out"}, {"deviceId", "phone"}, {"deviceName", "Work phone"},
+            {"fileName", "Presentation.pdf"}, {"size", 16000000}, {"sentBytes", 2000000}};
+        QVariantMap receive{{"id", "in"}, {"deviceId", "phone"}, {"deviceName", "Travel phone"},
+            {"fileName", "Trip recordings.zip"}, {"size", 64000000}, {"confirmedBytes", 8000000},
+            {"state", "receiving"}};
+        service.transfers = {receive, QVariantMap{{"id", "out"}, {"state", "queued"}},
+            QVariantMap{{"id", "old"}, {"fileName", "Budget.csv"}, {"size", 3210}, {"state", "completed"}}};
+        service.queuedFiles = {send};
+        client->refresh();
+        page(2);
+        auto *list = item("transferHistory");
+        auto *search = item("transferSearch");
+        QVERIFY(list && search);
+        QTRY_COMPARE(list->property("count").toInt(), 3);
+        QTRY_VERIFY(item("progress-out") && item("progress-in"));
+        send.insert("sentBytes", 4000000);
+        receive.insert("confirmedBytes", 16000000);
+        service.queuedFiles[0] = send;
+        service.transfers[0] = receive;
+        QTRY_VERIFY(item("progress-out")->property("text").toString().contains("/s"));
+        QTRY_VERIFY(item("progress-in")->property("text").toString().contains("left"));
+        QVERIFY(item("progress-in")->property("text").toString().contains("25%"));
+        shot("transfer-center");
+        page(2, 640, 520);
+        shot("transfer-compact");
+        QTRY_VERIFY(!item("progress-out")->property("text").toString().contains("/s"));
+        search->setProperty("text", "TrAvEl");
+        QTRY_COMPARE(list->property("count").toInt(), 1);
+        search->setProperty("text", "budget");
+        QTRY_COMPARE(list->property("count").toInt(), 1);
+        QVERIFY(QMetaObject::invokeMethod(item("transferFilter1"), "clicked"));
+        QTRY_COMPARE(list->property("count").toInt(), 0);
+        search->setProperty("text", "");
+        QTRY_COMPARE(list->property("count").toInt(), 2);
+        QVERIFY(QMetaObject::invokeMethod(item("transferFilter2"), "clicked"));
+        QTRY_COMPARE(list->property("count").toInt(), 1);
+        QVERIFY(QMetaObject::invokeMethod(item("transferFilter0"), "clicked"));
+        service.transfers = original;
+        service.queuedFiles.clear();
+        client->refresh();
+        QTRY_VERIFY(client->outgoingFiles().isEmpty());
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
     void dropReviewAndQueueFiles() {
         page(0, 640, 520);
         service.online = false;
@@ -720,6 +777,22 @@ private slots:
         QTRY_COMPARE(client->outgoingFiles().size(), 3);
         QVERIFY(client->selectedFiles().isEmpty());
         QCOMPARE(service.queuedFiles.last().toMap().value("deviceId").toString(), "phone");
+        const auto previous = service.transfers;
+        auto *search = item("transferSearch");
+        search->setProperty("text", "Trip plan");
+        QTRY_VERIFY(item("stop-1") && item("stop-1")->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(item("stop-1"), "clicked"));
+        QTRY_COMPARE(service.queuedFiles.size(), 2);
+        QTRY_VERIFY(item("retry-1") && item("retry-1")->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(item("retry-1"), "clicked"));
+        QTRY_COMPARE(client->selectedFiles().size(), 1);
+        QCOMPARE(client->selectedFiles().first().toMap().value("name").toString(), "Trip plan.txt");
+        QTRY_VERIFY(item("queueFiles")->isEnabled());
+        QCOMPARE(service.queuedFiles.size(), 2);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(client->selectedFiles().isEmpty());
+        search->setProperty("text", "");
+        service.transfers = previous;
         service.queuedFiles.clear();
         service.online = true;
         service.anotherPhone = false;

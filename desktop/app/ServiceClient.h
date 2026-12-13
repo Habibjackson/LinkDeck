@@ -2,6 +2,8 @@
 
 #include "DeviceListModel.h"
 
+#include <QCache>
+#include <QElapsedTimer>
 #include <QDBusServiceWatcher>
 #include <QObject>
 #include <QTimer>
@@ -140,6 +142,8 @@ public:
     Q_INVOKABLE void dismissNotification(const QString &deviceId, const QString &sourceKey);
     Q_INVOKABLE void setNotificationRetentionDays(int days);
     Q_INVOKABLE void approveTransfer(const QString &id);
+    Q_INVOKABLE void stopIncomingFile(const QString &id);
+    Q_INVOKABLE void reviewRetry(const QString &id);
     Q_INVOKABLE void rejectTransfer(const QString &id);
     Q_INVOKABLE void clearTransferHistory();
     Q_INVOKABLE void refreshSelectedMedia();
@@ -256,6 +260,15 @@ private:
     QVariantMap m_mutedNotificationApps;
     QVariantList m_notifications;
     int m_notificationRetentionDays = 7;
+    struct Sample {
+        qint64 bytes;
+        qint64 time;
+        qint64 rate;
+    };
+    void measureTransfers(QVariantList &items, bool outgoing);
+    QHash<QString, Sample> m_uploads, m_downloads;
+    QElapsedTimer m_progressClock;
+    QCache<QString, QVariantMap> m_retrySources{50};
     QVariantList m_transfers;
     QString m_transferInbox;
     QString m_inboxStatus;
